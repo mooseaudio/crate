@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Crate</title>
+<meta name="description" content="Batch catalog a vinyl collection into Discogs">
+<meta name="theme-color" content="#FFD9B8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Crate">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500;600;700;800&display=swap">
+<link rel="stylesheet" href="styles.css">
+<script>
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem('crate.theme'); } catch (e) {}
+    if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+</head>
+<body>
+  <header class="appbar">
+    <div class="brand"><span class="brand-dot"></span>Crate</div>
+    <div class="appbar-actions">
+      <button class="icon-btn" id="themeBtn" aria-label="Switch light or dark"></button>
+      <button class="icon-btn" id="settingsBtn" aria-label="Settings"></button>
+    </div>
+  </header>
+
+  <main id="views">
+    <section class="view" id="view-scan" data-view="scan"></section>
+    <section class="view" id="view-inbox" data-view="inbox" hidden></section>
+    <section class="view" id="view-review" data-view="review" hidden></section>
+    <section class="view" id="view-log" data-view="log" hidden></section>
+  </main>
+
+  <nav class="tabbar" id="tabbar"></nav>
+
+  <div id="sheet-root"></div>
+  <div id="toast-root"></div>
+
+  <!-- iOS Safari haptic: toggling a switch input gives a light tap -->
+  <label id="hapticLabel" class="haptic-hidden" aria-hidden="true"><input type="checkbox" switch tabindex="-1"></label>
+
+  <script src="vendor/barcode-detector.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

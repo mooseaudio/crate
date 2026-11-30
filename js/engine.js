@@ -1,0 +1,530 @@
+// Crate engine: batches, records, matching, adding to Discogs, undo and edits.
+
+import * as db from './store.js';
+import * as api from './discogs.js';
+import { uid, normBarcode, normCode, splitTitle, lsGet, lsSet, sleep } from './util.js';
+
+export const MEDIA_GRADES = ['M', 'NM', 'VG+', 'VG', 'G+', 'G', 'F', 'P'];
+export const SLEEVE_GRADES = [...MEDIA_GRADES, 'Generic', 'No cover'];
+export const DEFAULT_FOLDERS = ['Moose', 'Aubrey', 'Shared'];
+
+const FALLBACK_VALUES = {
+  M: 'Mint (M)',
+  NM: 'Near Mint (NM or M-)',
+  'VG+': 'Very Good Plus (VG+)',
+  VG: 'Very Good (VG)',
+  'G+': 'Good Plus (G+)',
+  G: 'Good (G)',
+  F: 'Fair (F)',
+  P: 'Poor (P)',
+  Generic: 'Generic',
+  'No cover': 'No Cover',
+};
+
+const SETTINGS_KEY = 'crate.settings';
+const META_KEY = 'crate.meta';
+
+export const S = {
+  batches: [],
+  records: [],
+  owned: {},
+  ownedSyncedAt: 0,
+  syncing: false,
+  connecting: false,
+  connectError: '',
+  settings: {
+    autoAdd: true,
+    beep: true,
+    media: 'VG+',
+    sleeve: 'VG+',
+    folderId: null,
+    firstAddConfirmed: false,
+    batchCounter: 0,
+    ...lsGet(SETTINGS_KEY, {}),
+  },
+  meta: { username: '', folders: [], fields: null, ...lsGet(META_KEY, {}) },
+};
+
+const listeners = new Set();
+export const on = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+let emitQueued = false;
+export function emit() {
+  if (emitQueued) return;
+  emitQueued = true;
+  queueMicrotask(() => {
+    emitQueued = false;
+    listeners.forEach((fn) => { try { fn(); } catch (e) { console.error(e); } });
+  });
+}
+
+const errorListeners = new Set();
+export const onError = (fn) => errorListeners.add(fn);
+const reportError = (msg) => errorListeners.forEach((fn) => fn(msg));
+
+export const saveSettings = () => lsSet(SETTINGS_KEY, S.settings);
+const saveMeta = () => lsSet(META_KEY, S.meta);
+const saveRecord = (r) => db.put('records', r).catch(() => {});
+const saveBatch = (b) => db.put('batches', b).catch(() => {});
+const saveOwned = () => db.cacheSet('owned', { map: S.owned, at: S.ownedSyncedAt });
+
+export const isReady = () => api.hasToken() && !!S.meta.username && S.meta.folders.length > 0;
+export const folderName = (id) => S.meta.folders.find((f) => String(f.id) === String(id))?.name || 'Folder';
+
+// ---------- startup ----------
+
+export async function init() {
+  const [batches, records, owned] = await Promise.all([
+    db.all('batches').catch(() => []),
+    db.all('records').catch(() => []),
+    db.cacheGet('owned'),
+  ]);
+  S.batches = batches.sort((a, b) => a.createdAt - b.createdAt);
+  S.records = records;
+  for (const r of S.records) {
+    // An add that never finished (app closed mid request) goes back to Review.
+    if (r.status === 'adding' || r.status === 'staged') {
+      r.status = 'review';
+      saveRecord(r);
+    }
+  }
+  if (owned) {
+    S.owned = owned.map || {};
+    S.ownedSyncedAt = owned.at || 0;
+  }
+  emit();
+  if (api.hasToken()) connect().catch(() => {});
+  pump();
+}
+
+export async function connect() {
+  if (!api.hasToken()) return;
+  S.connecting = true;
+  S.connectError = '';
+  emit();
+  try {
+    const me = await api.identity();
+    if (S.meta.username && S.meta.username !== me.username) {
+      S.owned = {};
+      S.ownedSyncedAt = 0;
+    }
+    S.meta.username = me.username;
+    await refreshFolders();
+    for (const name of DEFAULT_FOLDERS) {
+      if (!S.meta.folders.some((f) => f.name.toLowerCase() === name.toLowerCase())) {
+        await api.createFolder(S.meta.username, name);
+      }
+    }
+    await refreshFolders();
+    const fr = await api.fields(S.meta.username);
+    const list = fr.fields || [];
+    const pick = (name) => {
+      const f = list.find((x) => x.name.toLowerCase() === name);
+      return f ? { id: f.id, options: f.options || [] } : null;
+    };
+    S.meta.fields = { media: pick('media condition'), sleeve: pick('sleeve condition') };
+    if (!S.settings.folderId || !S.meta.folders.some((f) => String(f.id) === String(S.settings.folderId))) {
+      S.settings.folderId = S.meta.folders.find((f) => f.name === 'Moose')?.id ?? S.meta.folders[0]?.id ?? null;
+      saveSettings();
+    }
+    saveMeta();
+    if (!S.ownedSyncedAt) syncOwned();
+  } catch (e) {
+    S.connectError = e.message;
+    throw e;
+  } finally {
+    S.connecting = false;
+    emit();
+    pump();
+  }
+}
+
+async function refreshFolders() {
+  const res = await api.folders(S.meta.username);
+  S.meta.folders = (res.folders || []).filter((f) => f.id !== 0).map((f) => ({ id: f.id, name: f.name, count: f.count }));
+  saveMeta();
+}
+
+export async function createFolder(name) {
+  const n = String(name).trim();
+  if (!n) return null;
+  const existing = S.meta.folders.find((f) => f.name.toLowerCase() === n.toLowerCase());
+  if (existing) return existing;
+  const f = await api.createFolder(S.meta.username, n);
+  await refreshFolders();
+  emit();
+  return S.meta.folders.find((x) => x.id === f.id) || null;
+}
+
+// Local index of release IDs already in the collection, for instant DOUBLE checks.
+export async function syncOwned() {
+  if (S.syncing || !S.meta.username) return;
+  S.syncing = true;
+  emit();
+  try {
+    const map = {};
+    let page = 1;
+    let pages = 1;
+    do {
+      const res = await api.collectionPage(S.meta.username, page);
+      for (const r of res.releases || []) map[r.id] = (map[r.id] || 0) + 1;
+      pages = res.pagination?.pages || 1;
+      page++;
+    } while (page <= pages);
+    S.owned = map;
+    S.ownedSyncedAt = Date.now();
+    saveOwned();
+  } catch (e) {
+    reportError(e.message);
+  } finally {
+    S.syncing = false;
+    emit();
+  }
+}
+
+export const ownedCount = () => Object.values(S.owned).reduce((a, b) => a + b, 0);
+export const isOwned = (rid) => (S.owned[rid] || 0) > 0;
+
+// ---------- batches and scans ----------
+
+export function newBatch() {
+  S.settings.batchCounter = (S.settings.batchCounter || 0) + 1;
+  saveSettings();
+  const b = { id: uid(), n: S.settings.batchCounter, createdAt: Date.now() };
+  S.batches.push(b);
+  saveBatch(b);
+  emit();
+  return b;
+}
+
+const nextOrder = () => S.records.reduce((m, r) => Math.max(m, r.order || 0), 0) + 1;
+
+export function addScan(batch, code) {
+  const r = { id: uid(), batchId: batch.id, barcode: code, scannedAt: Date.now(), order: nextOrder(), status: 'matching', candidates: [], rev: 0 };
+  S.records.push(r);
+  saveRecord(r);
+  emit();
+  pump();
+  return r;
+}
+
+export function addNoBarcode(batch) {
+  const r = { id: uid(), batchId: batch.id, barcode: null, noBarcode: true, scannedAt: Date.now(), order: nextOrder(), status: 'nomatch', candidates: [], rev: 0 };
+  S.records.push(r);
+  saveRecord(r);
+  emit();
+  return r;
+}
+
+export const batchRecords = (bid) => S.records.filter((r) => r.batchId === bid);
+export const batchById = (bid) => S.batches.find((b) => b.id === bid);
+
+export function reviewQueue(batchId) {
+  return S.records
+    .filter((r) => (r.status === 'review' || r.status === 'nomatch') && (!batchId || r.batchId === batchId))
+    .sort((a, b) => a.order - b.order);
+}
+
+export function skip(r) {
+  r.order = nextOrder();
+  saveRecord(r);
+  emit();
+}
+
+// ---------- matching ----------
+
+function toCandidate(res) {
+  const { artist, title } = splitTitle(res.title);
+  return {
+    id: res.id,
+    artist,
+    title,
+    label: (res.label || [])[0] || '',
+    catno: res.catno || '',
+    country: res.country || '',
+    year: res.year || '',
+    formats: res.format || [],
+    barcodes: res.barcode || [],
+    thumb: res.cover_image || res.thumb || '',
+    have: res.community?.have || 0,
+    uri: res.uri ? 'https://www.discogs.com' + res.uri : '',
+    reasons: [],
+  };
+}
+
+const isVinyl = (c) => (c.formats || []).some((f) => /vinyl|lp|12"|7"|10"/i.test(f));
+
+function score(c) {
+  let s = 0;
+  if (c.reasons.includes('runout')) s += 1000;
+  if (c.reasons.includes('catalog')) s += 100;
+  if (c.reasons.includes('barcode')) s += 10;
+  if (isVinyl(c)) s += 5;
+  return s + Math.min(c.have, 99999) / 100000;
+}
+
+function rank(r) {
+  r.candidates.sort((a, b) => score(b) - score(a));
+  r.rev = (r.rev || 0) + 1;
+}
+
+function applyReasons(r) {
+  const bc = normBarcode(r.barcode);
+  const cat = normCode(r.hint?.catno);
+  for (const c of r.candidates) {
+    const reasons = new Set(c.reasons.filter((x) => x === 'runout'));
+    if (bc && c.barcodes.some((b) => normBarcode(b) === bc)) reasons.add('barcode');
+    if (cat && String(c.catno).split(/[,;]/).some((x) => normCode(x) === cat)) reasons.add('catalog');
+    c.reasons = [...reasons];
+  }
+}
+
+function barcodeForms(code) {
+  const forms = [code];
+  if (code.length === 13 && code.startsWith('0')) forms.unshift(code.slice(1));
+  return [...new Set(forms)];
+}
+
+let pumping = false;
+async function pump() {
+  if (pumping || !api.hasToken()) return;
+  pumping = true;
+  try {
+    for (;;) {
+      const r = S.records.filter((x) => x.status === 'matching').sort((a, b) => a.order - b.order)[0];
+      if (!r) break;
+      try {
+        await matchRecord(r);
+      } catch (e) {
+        if (e.status === 401) { reportError(e.message); break; }
+        if (e.status === 0) { setTimeout(pump, 20_000); break; }
+        r.status = 'nomatch';
+        r.matchError = e.message;
+        saveRecord(r);
+        emit();
+      }
+    }
+  } finally {
+    pumping = false;
+  }
+}
+
+async function matchRecord(r) {
+  let results = [];
+  for (const form of barcodeForms(r.barcode)) {
+    const res = await api.searchBarcode(form);
+    results = res.results || [];
+    if (results.length) break;
+  }
+  const seen = new Set();
+  r.candidates = results.filter((x) => !seen.has(x.id) && seen.add(x.id)).map(toCandidate);
+  applyReasons(r);
+  rank(r);
+  const exact = r.candidates.filter((c) => c.reasons.includes('barcode'));
+  r.autoEligible = exact.length === 1;
+  r.status = r.candidates.length ? 'review' : 'nomatch';
+  saveRecord(r);
+  emit();
+  if (r.autoEligible) maybeAutoAdd(r);
+}
+
+function maybeAutoAdd(r) {
+  const s = S.settings;
+  if (!s.autoAdd || !s.firstAddConfirmed || !isReady() || !s.folderId) return;
+  const c = r.candidates.find((x) => x.reasons.includes('barcode'));
+  if (!c) return;
+  add(r, c, { media: s.media, sleeve: s.sleeve, folderId: s.folderId, auto: true });
+}
+
+export function runPendingAutoAdds() {
+  for (const r of S.records.filter((x) => x.status === 'review' && x.autoEligible).sort((a, b) => a.order - b.order)) maybeAutoAdd(r);
+}
+
+export const pendingAutoCount = () => S.records.filter((x) => x.status === 'review' && x.autoEligible).length;
+
+export function setHint(r, hint) {
+  r.hint = { ...(r.hint || {}), ...hint };
+  applyReasons(r);
+  rank(r);
+  saveRecord(r);
+  emit();
+}
+
+// Manual search from the "None of these?" card.
+export async function manualSearch(r, { query, runout }) {
+  const q = String(query || '').trim();
+  if (q) {
+    const [byText, byCat] = await Promise.all([api.search(q), api.searchCatno(q).catch(() => ({ results: [] }))]);
+    const seen = new Set();
+    const merged = [...(byCat.results || []), ...(byText.results || [])].filter((x) => !seen.has(x.id) && seen.add(x.id));
+    r.candidates = merged.map(toCandidate);
+    r.hint = { ...(r.hint || {}), query: q };
+    if (byCat.results?.length) r.hint.catno = r.hint.catno || q;
+  }
+  if (runout != null) r.hint = { ...(r.hint || {}), runout: String(runout).trim() };
+  applyReasons(r);
+  if (r.hint?.runout) await checkRunouts(r);
+  rank(r);
+  if (r.candidates.length && r.status === 'nomatch') r.status = 'review';
+  saveRecord(r);
+  emit();
+}
+
+const relMem = new Map();
+export async function releaseDetails(id) {
+  if (relMem.has(id)) return relMem.get(id);
+  let rel = await db.cacheGet('rel:' + id);
+  if (!rel) {
+    const full = await api.release(id);
+    rel = {
+      id: full.id,
+      title: full.title,
+      artists: (full.artists || []).map((a) => a.name.replace(/\s*\(\d+\)$/, '')).join(', '),
+      labels: (full.labels || []).map((l) => ({ name: l.name.replace(/\s*\(\d+\)$/, ''), catno: l.catno })),
+      country: full.country || '',
+      released: full.released_formatted || full.released || String(full.year || ''),
+      formats: (full.formats || []).map((f) => [f.qty && f.qty !== '1' ? `${f.qty} x` : '', f.name, ...(f.descriptions || []), f.text || ''].filter(Boolean).join(', ')),
+      identifiers: (full.identifiers || []).map((i) => ({ type: i.type, value: i.value, description: i.description || '' })),
+      image: full.images?.[0]?.uri || full.thumb || '',
+      uri: full.uri || '',
+    };
+    db.cacheSet('rel:' + id, rel);
+  }
+  relMem.set(id, rel);
+  return rel;
+}
+
+export const runoutsOf = (rel) => rel.identifiers.filter((i) => /matrix|runout/i.test(i.type));
+
+async function checkRunouts(r) {
+  const text = normCode(r.hint?.runout);
+  if (text.length < 3) return;
+  for (const c of r.candidates.slice(0, 12)) {
+    try {
+      const rel = await releaseDetails(c.id);
+      const hit = runoutsOf(rel).some((i) => {
+        const v = normCode(i.value);
+        return v.length >= 3 && (v.includes(text) || text.includes(v));
+      });
+      c.reasons = c.reasons.filter((x) => x !== 'runout');
+      if (hit) c.reasons.push('runout');
+    } catch {}
+  }
+}
+
+// ---------- adding ----------
+
+function gradeValue(kind, grade) {
+  const field = S.meta.fields?.[kind];
+  const opts = field?.options || [];
+  let found;
+  if (grade === 'Generic') found = opts.find((o) => /generic/i.test(o));
+  else if (grade === 'No cover') found = opts.find((o) => /no cover/i.test(o));
+  else {
+    const re = new RegExp('\\(' + grade.replace(/[+]/g, '\\+') + '[ )]');
+    found = opts.find((o) => re.test(o));
+  }
+  return found || FALLBACK_VALUES[grade];
+}
+
+async function writeGrades(folderId, rid, iid, media, sleeve) {
+  const u = S.meta.username;
+  const f = S.meta.fields || {};
+  if (f.media?.id && media) await api.setField(u, folderId, rid, iid, f.media.id, gradeValue('media', media));
+  if (f.sleeve?.id && sleeve) await api.setField(u, folderId, rid, iid, f.sleeve.id, gradeValue('sleeve', sleeve));
+}
+
+let chain = Promise.resolve();
+
+export function add(r, cand, opts) {
+  r.status = 'adding';
+  saveRecord(r);
+  emit();
+  const job = chain.then(() => doAdd(r, cand, opts));
+  chain = job.catch(() => {});
+  return job;
+}
+
+async function doAdd(r, cand, { media, sleeve, folderId, auto }) {
+  const u = S.meta.username;
+  try {
+    let double = isOwned(cand.id);
+    try {
+      const inst = await api.instances(u, cand.id);
+      double = (inst.releases || []).length > 0;
+    } catch (e) {
+      if (e.status !== 404) throw e;
+    }
+    const res = await api.addToFolder(u, folderId, cand.id);
+    const iid = res.instance_id;
+    S.owned[cand.id] = (S.owned[cand.id] || 0) + 1;
+    saveOwned();
+    r.status = 'added';
+    r.added = {
+      releaseId: cand.id, instanceId: iid, folderId, media, sleeve, double, auto: !!auto, at: Date.now(),
+      artist: cand.artist, title: cand.title, label: cand.label, catno: cand.catno, year: cand.year,
+      country: cand.country, thumb: cand.thumb, uri: cand.uri, gradeError: false,
+    };
+    saveRecord(r);
+    emit();
+    try {
+      await writeGrades(folderId, cand.id, iid, media, sleeve);
+    } catch (e) {
+      r.added.gradeError = true;
+      reportError('Added, but the grades did not save. Fix them in Log.');
+    }
+    saveRecord(r);
+    emit();
+    if (!auto && !S.settings.firstAddConfirmed) {
+      S.settings.firstAddConfirmed = true;
+      saveSettings();
+      runPendingAutoAdds();
+    }
+    return r;
+  } catch (e) {
+    r.status = 'review';
+    saveRecord(r);
+    emit();
+    reportError(e.message);
+    throw e;
+  }
+}
+
+export async function undoAdded(r) {
+  const a = r.added;
+  if (!a) return;
+  await api.deleteInstance(S.meta.username, a.folderId, a.releaseId, a.instanceId);
+  S.owned[a.releaseId] = Math.max(0, (S.owned[a.releaseId] || 1) - 1);
+  saveOwned();
+  r.added = null;
+  r.autoEligible = false;
+  r.status = 'review';
+  r.order = S.records.reduce((m, x) => Math.min(m, x.order || 0), Infinity) - 1;
+  saveRecord(r);
+  emit();
+}
+
+export async function editAdded(r, { media, sleeve, folderId }) {
+  const a = r.added;
+  const u = S.meta.username;
+  if (String(folderId) !== String(a.folderId)) {
+    await api.moveInstance(u, a.folderId, a.releaseId, a.instanceId, folderId);
+    a.folderId = folderId;
+  }
+  await writeGrades(a.folderId, a.releaseId, a.instanceId, media, sleeve);
+  a.media = media;
+  a.sleeve = sleeve;
+  a.gradeError = false;
+  saveRecord(r);
+  emit();
+}
+
+export const addedRecords = () => S.records.filter((r) => r.status === 'added' && r.added).sort((a, b) => b.added.at - a.added.at);
+
+export async function clearLocalData() {
+  await Promise.all([db.clear('batches'), db.clear('records')]);
+  S.batches = [];
+  S.records = [];
+  emit();
+}
+
+export { sleep };
