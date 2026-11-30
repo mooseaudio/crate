@@ -4,7 +4,7 @@ import * as eng from './engine.js';
 import { Scanner, getDetector } from './scan.js';
 
 const S = eng.S;
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 
 // ---------- icons ----------
 const svg = (d, extra = '') =>
@@ -352,10 +352,13 @@ function onHit(code) {
   ui.batch ||= eng.newBatch();
   eng.addScan(ui.batch, code);
   haptic();
-  const stage = $('.scan-stage');
-  stage?.classList.remove('flash');
-  void stage?.offsetWidth;
-  stage?.classList.add('flash');
+  // iPhone web apps cannot vibrate on their own, so every hit gets a strong visual pulse.
+  for (const el of [$('.scan-stage'), $('#scanCount')]) {
+    if (!el) continue;
+    el.classList.remove('hit-pulse');
+    void el.offsetWidth;
+    el.classList.add('hit-pulse');
+  }
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -941,12 +944,6 @@ function openEdit(r) {
   };
 }
 
-function iosVersionText() {
-  const m = navigator.userAgent.match(/OS (\d+)[_.](\d+)/);
-  const sw = 'switch' in document.createElement('input') ? 'switch supported' : 'switch not reported';
-  return m ? `This phone reports iOS ${m[1]}.${m[2]}, ${sw}.` : `Browser: ${sw}.`;
-}
-
 // ---------- Settings ----------
 function openSettings() {
   const body = document.createElement('div');
@@ -970,14 +967,6 @@ function openSettings() {
           <span><b>Auto add exact matches</b><span class="muted small">When a barcode has exactly one exact match, add it right away using the grades and folder carried over from your last record. ${S.settings.firstAddConfirmed ? '' : 'Starts after your first add by hand.'} Edit any of them later in Log.</span></span>
           <input type="checkbox" id="autoAdd" ${S.settings.autoAdd ? 'checked' : ''}><i></i>
         </label>
-        <div class="toggle">
-          <span><b>Haptic on each hit</b><span class="muted small">Needs iOS 18 or later, with System Haptics on in iPhone Settings, Sounds and Haptics.</span></span>
-          <button class="btn glass small" id="hapticTest" type="button">Test</button>
-        </div>
-        <div class="toggle">
-          <span><b>Haptic check</b><span class="muted small">Flip this switch with your finger. ${esc(iosVersionText())}</span></span>
-          <input type="checkbox" switch class="native-switch" aria-label="Haptic check">
-        </div>
       </section>
       <section class="card glass">
         <h3>Collection index</h3>
@@ -1024,7 +1013,6 @@ function openSettings() {
     }
   });
   body.addEventListener('click', async (e) => {
-    if (e.target.closest('#hapticTest')) haptic();
     if (e.target.closest('#syncBtn')) eng.syncOwned();
     if (e.target.closest('#forgetBtn')) {
       if (await confirmSheet('Forget token', 'Crate will stop talking to Discogs on this device until you paste a token again.', 'Forget it', 'Keep it')) {
