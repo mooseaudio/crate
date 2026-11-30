@@ -324,6 +324,9 @@ input::placeholder { color: var(--text-2); opacity: 0.75; }
 .tile-label { font-size: 12px; font-weight: 700; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.06em; }
 .tile-value { font-size: 26px; font-weight: 300; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .actions .btn.glass { padding: 0 26px; }
+.actions .btn.icon-only { padding: 0; width: 54px; }
+.btn svg { flex: none; }
+#deleteBtn svg { width: 22px; height: 22px; }
 
 /* ---------- log ---------- */
 .search { display: flex; align-items: center; gap: 8px; border-radius: 999px; padding: 0 6px 0 16px; }
