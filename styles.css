@@ -370,7 +370,18 @@ input::placeholder { color: var(--text-2); opacity: 0.75; }
 .details dl { margin: 0 0 12px; display: flex; flex-direction: column; gap: 10px; }
 .drow dt { font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-2); }
 .drow dd { margin: 2px 0 0; overflow-wrap: anywhere; }
-.hl { background: rgba(240, 68, 44, 0.22); border-radius: 6px; padding: 0 4px; }
+mark { background: rgba(240, 68, 44, 0.28); color: inherit; border-radius: 5px; padding: 0 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.press-card mark { background: #FFF4EA; color: #8A1A0B; }
+.pager-nav { display: flex; align-items: center; justify-content: space-between; margin-top: -4px; }
+.pager-nav .icon-btn:disabled { opacity: 0.3; }
+.pager { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; margin: 0 -16px; overscroll-behavior-x: contain; align-items: flex-start; }
+.pager::-webkit-scrollbar { display: none; }
+.page { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; padding: 0 16px; min-width: 0; }
+.page-head { margin-bottom: 14px; }
+.page-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; }
+.page-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.page-badges .badge { background: var(--press); color: #fff; border: 0; }
+.page-badges .badge.double { background: #FFF4EA; color: #B3200F; border: 1px solid rgba(179, 32, 15, 0.4); }
 
 .settings .card { box-shadow: none; }
 .token-form { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }

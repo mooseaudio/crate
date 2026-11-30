@@ -19,6 +19,8 @@ const ICON = {
   close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
   camera: svg('<path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.3-2h5.2l1.3 2h1.6A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.5"/>'),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  prev: svg('<path d="M15 5l-7 7 7 7"/>'),
+  next: svg('<path d="M9 5l7 7-7 7"/>'),
   search: svg('<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/>'),
 };
 
@@ -454,7 +456,7 @@ function renderReview() {
     </div>
     <div class="double-warn" id="doubleWarn" hidden>DOUBLE · This pressing is already in your collection. Adding it again keeps both.</div>
     <div class="carousel" id="carousel">
-      ${cands.map((c, i) => pressCard(c, i, cands.length)).join('')}
+      ${cands.map((c, i) => pressCard(c, i, cands.length, matchTerms(r))).join('')}
       ${noneCard(r)}
     </div>
     <div class="dots" id="dots">${[...cands, null].map((_, i) => `<i data-i="${i}"></i>`).join('')}</div>
@@ -480,7 +482,7 @@ function renderReview() {
     });
     if (best !== ui.active) { ui.active = best; updateReviewActive(); }
   }, { passive: true });
-  attachLongPress(car, (idx) => { if (cands[idx]) openDetails(r, cands[idx]); });
+  attachLongPress(car, (idx) => { if (cands[idx]) openDetails(r, idx); });
 
   $$('[data-tile]', view).forEach((t) => (t.onclick = () => {
     const k = t.dataset.tile;
@@ -523,7 +525,59 @@ function searchResultText(r, res) {
   return `No runout match in ${res.checked} ${res.checked === 1 ? 'pressing' : 'pressings'}${capped}`;
 }
 
-function pressCard(c, i, n) {
+// ---------- highlighting what you searched for ----------
+const STOP = new Set(['the', 'and', 'of', 'a', 'an', 'in', 'on', 'to', 'lp', 'ep']);
+
+function matchTerms(r) {
+  const h = r.hint || {};
+  const terms = new Set();
+  const add = (v, min = 2) => { const n = normCode(v); if (n.length >= min && !STOP.has(n)) terms.add(n); };
+  if (h.query) { add(h.query); h.query.split(/\s+/).forEach((w) => add(w)); }
+  if (h.catno) add(h.catno);
+  if (h.runout) { add(h.runout, 3); h.runout.split(/\s+/).forEach((w) => add(w, 3)); }
+  if (r.barcode) add(r.barcode.replace(/^0+/, ''), 6);
+  return { list: [...terms], runout: normCode(h.runout) };
+}
+
+const tolerantRe = (t) => new RegExp([...t].join('[^a-z0-9]*'), 'gi');
+
+// Wrap every part of value that matches a search term in <mark>, ignoring
+// spaces, punctuation and case. Runout lines also light up fully when the whole
+// line sits inside the runout text you typed.
+function hl(value, terms, { runout = false } = {}) {
+  const s = String(value ?? '');
+  if (!s || !terms || !terms.list.length) return esc(s);
+  const ranges = [];
+  for (const t of terms.list) {
+    const re = tolerantRe(t);
+    let m;
+    while ((m = re.exec(s))) {
+      if (!m[0].length) { re.lastIndex++; continue; }
+      ranges.push([m.index, m.index + m[0].length]);
+    }
+  }
+  if (runout && terms.runout) {
+    const ns = normCode(s);
+    if (ns.length >= 3 && terms.runout.includes(ns)) ranges.push([0, s.length]);
+  }
+  if (!ranges.length) return esc(s);
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged = [ranges[0].slice()];
+  for (const [a, b] of ranges.slice(1)) {
+    const last = merged[merged.length - 1];
+    if (a <= last[1]) last[1] = Math.max(last[1], b);
+    else merged.push([a, b]);
+  }
+  let out = '';
+  let pos = 0;
+  for (const [a, b] of merged) {
+    out += esc(s.slice(pos, a)) + '<mark>' + esc(s.slice(a, b)) + '</mark>';
+    pos = b;
+  }
+  return out + esc(s.slice(pos));
+}
+
+function pressCard(c, i, n, terms) {
   const owned = eng.isOwned(c.id);
   const badges = [...c.reasons.map((x) => `<span class="badge">${BADGE[x]}</span>`), owned ? `<span class="badge double">DOUBLE</span>` : ''].join('');
   const meta = [
@@ -533,15 +587,15 @@ function pressCard(c, i, n) {
     ['Year', c.year],
     ['Format', (c.formats || []).join(', ')],
   ].filter(([, v]) => v);
-  const runoutRow = c.runoutHit ? `<div class="press-runout"><dt>Runout match</dt><dd>${esc(c.runoutHit)}</dd></div>` : '';
+  const runoutRow = c.runoutHit ? `<div class="press-runout"><dt>Runout match</dt><dd>${hl(c.runoutHit, terms, { runout: true })}</dd></div>` : '';
   return `<article class="press-card" data-idx="${i}">
       <div class="press-top">
         ${c.thumb ? `<img class="press-thumb" src="${esc(c.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<div class="press-thumb blank"></div>`}
         <div class="press-badges">${badges}</div>
       </div>
-      <div class="press-artist">${esc(c.artist)}</div>
-      <div class="press-title">${esc(c.title)}</div>
-      <dl class="press-meta">${meta.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}${runoutRow}</dl>
+      <div class="press-artist">${hl(c.artist, terms)}</div>
+      <div class="press-title">${hl(c.title, terms)}</div>
+      <dl class="press-meta">${meta.map(([k, v]) => `<div><dt>${k}</dt><dd>${hl(v, terms)}</dd></div>`).join('')}${runoutRow}</dl>
       <div class="press-foot"><span>${i + 1} of ${n}</span><span>Hold for details</span></div>
     </article>`;
 }
@@ -602,38 +656,112 @@ function attachLongPress(container, cb) {
   container.addEventListener('click', (e) => { if (fired) { e.preventDefault(); e.stopPropagation(); fired = false; } }, true);
 }
 
-async function openDetails(r, c) {
+// Details sheet: one page per pressing. Swipe left and right (or use the arrows)
+// to move through them without closing. Closing lands the carousel on the same card.
+function openDetails(r, start) {
+  const cands = r.candidates || [];
+  if (!cands.length) return;
+  const terms = matchTerms(r);
+  let cur = Math.min(Math.max(start, 0), cands.length - 1);
   const body = document.createElement('div');
   body.className = 'details';
+  body.innerHTML = `
+    <div class="pager-nav">
+      <button class="icon-btn" data-prev aria-label="Previous pressing">${ICON.prev}</button>
+      <span class="pager-count muted small"></span>
+      <button class="icon-btn" data-next aria-label="Next pressing">${ICON.next}</button>
+    </div>
+    <div class="pager">${cands.map((c, i) => `<section class="page" data-i="${i}">${detailsPage(r, c, null, terms)}</section>`).join('')}</div>`;
+  const sh = openSheet('Details', body, { onClose: () => scrollCarouselTo(cur) });
+  const pager = body.querySelector('.pager');
+  const pages = [...pager.children];
+  const titleEl = body.closest('.sheet').querySelector('.sheet-head h2');
+  const loaded = new Set();
+
+  const load = async (i) => {
+    if (i < 0 || i >= cands.length || loaded.has(i)) return;
+    loaded.add(i);
+    try {
+      const rel = await eng.releaseDetails(cands[i].id);
+      pages[i].innerHTML = detailsPage(r, cands[i], rel, terms);
+    } catch (e) {
+      loaded.delete(i);
+      const info = pages[i].querySelector('.details-info');
+      if (info) info.innerHTML = `<p class="muted">${esc(clean(e.message))}</p>`;
+    }
+  };
+
+  const show = (i) => {
+    cur = i;
+    const c = cands[i];
+    titleEl.textContent = `${c.artist ? c.artist + ' · ' : ''}${c.title}`;
+    body.querySelector('.pager-count').textContent = `${i + 1} of ${cands.length}`;
+    body.querySelector('[data-prev]').disabled = i === 0;
+    body.querySelector('[data-next]').disabled = i === cands.length - 1;
+    load(i);
+    load(i + 1);
+    load(i - 1);
+  };
+
+  const goTo = (i, smooth = true) => {
+    const p = pages[i];
+    if (p) pager.scrollTo({ left: p.offsetLeft - pager.offsetLeft, behavior: smooth ? 'smooth' : 'auto' });
+  };
+
+  pager.addEventListener('scroll', () => {
+    const i = Math.round(pager.scrollLeft / pager.clientWidth);
+    if (i !== cur && i >= 0 && i < cands.length) show(i);
+  }, { passive: true });
+  body.querySelector('[data-prev]').onclick = () => goTo(cur - 1);
+  body.querySelector('[data-next]').onclick = () => goTo(cur + 1);
+  body.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') goTo(cur - 1);
+    if (e.key === 'ArrowRight') goTo(cur + 1);
+  });
+
+  show(cur);
+  requestAnimationFrame(() => goTo(cur, false));
+  return sh;
+}
+
+function detailsPage(r, c, rel, terms) {
   const photo = r.photo?.thumb || '';
-  body.innerHTML = `<div class="details-grid">
-      <div class="details-photos">
-        ${photo ? `<figure><img src="${esc(photo)}" alt=""><figcaption>Your photo</figcaption></figure>` : ''}
-        ${c.thumb ? `<figure><img src="${esc(c.thumb)}" alt="" referrerpolicy="no-referrer"><figcaption>Discogs</figcaption></figure>` : ''}
-      </div>
-      <div class="details-info"><p class="muted">Loading details…</p></div>
-    </div>`;
-  openSheet(`${c.artist ? c.artist + ' · ' : ''}${c.title}`, body);
-  const info = body.querySelector('.details-info');
-  try {
-    const rel = await eng.releaseDetails(c.id);
+  const badges = [...c.reasons.map((x) => `<span class="badge">${BADGE[x]}</span>`), eng.isOwned(c.id) ? `<span class="badge double">DOUBLE</span>` : ''].join('');
+  const row = (k, v) => (v ? `<div class="drow"><dt>${k}</dt><dd>${v}</dd></div>` : '');
+  let info = `<p class="muted">Loading details…</p>`;
+  if (rel) {
     const runouts = eng.runoutsOf(rel);
     const bcs = rel.identifiers.filter((i) => /barcode/i.test(i.type));
-    const hintRun = normCode(r.hint?.runout);
-    const row = (k, v) => (v ? `<div class="drow"><dt>${k}</dt><dd>${v}</dd></div>` : '');
-    info.innerHTML = `<dl>
-        ${row('Label', rel.labels.map((l) => esc(l.name)).join('<br>'))}
-        ${row('Catalog', rel.labels.map((l) => esc(l.catno)).join('<br>'))}
-        ${row('Country', esc(rel.country))}
-        ${row('Released', esc(rel.released))}
-        ${row('Format', rel.formats.map(esc).join('<br>'))}
-        ${row('Runout', runouts.length ? runouts.map((i) => `<span class="mono ${hintRun && normCode(i.value).includes(hintRun) ? 'hl' : ''}">${esc(i.value)}</span>${i.description ? ` <span class="muted small">${esc(i.description)}</span>` : ''}`).join('<br>') : '<span class="muted">None listed</span>')}
-        ${row('Barcode', bcs.map((i) => `<span class="mono">${esc(i.value)}</span>`).join('<br>'))}
+    info = `<dl>
+        ${row('Label', rel.labels.map((l) => hl(l.name, terms)).join('<br>'))}
+        ${row('Catalog', rel.labels.map((l) => hl(l.catno, terms)).join('<br>'))}
+        ${row('Country', hl(rel.country, terms))}
+        ${row('Released', hl(rel.released, terms))}
+        ${row('Format', rel.formats.map((f) => hl(f, terms)).join('<br>'))}
+        ${row('Runout', runouts.length ? runouts.map((i) => `<span class="mono">${hl(i.value, terms, { runout: true })}</span>${i.description ? ` <span class="muted small">${esc(i.description)}</span>` : ''}`).join('<br>') : '<span class="muted">None listed</span>')}
+        ${row('Barcode', bcs.map((i) => `<span class="mono">${hl(i.value, terms)}</span>`).join('<br>'))}
       </dl>
       ${rel.uri ? `<a class="btn glass small" href="${esc(rel.uri)}" target="_blank" rel="noopener noreferrer">Open on Discogs</a>` : ''}`;
-  } catch (e) {
-    info.innerHTML = `<p class="muted">${esc(clean(e.message))}</p>`;
   }
+  return `<div class="page-head">
+      <div class="press-artist">${hl(c.artist, terms)}</div>
+      <div class="page-title">${hl(c.title, terms)}</div>
+      ${badges ? `<div class="page-badges">${badges}</div>` : ''}
+    </div>
+    <div class="details-grid">
+      <div class="details-photos">
+        ${photo ? `<figure><img src="${esc(photo)}" alt=""><figcaption>Your photo</figcaption></figure>` : ''}
+        ${c.thumb ? `<figure><img src="${esc(c.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer"><figcaption>Discogs</figcaption></figure>` : ''}
+      </div>
+      <div class="details-info">${info}</div>
+    </div>`;
+}
+
+function scrollCarouselTo(i) {
+  const car = $('#carousel');
+  const card = car?.children[i];
+  if (!card) return;
+  car.scrollTo({ left: card.offsetLeft - car.offsetLeft - (car.clientWidth - card.offsetWidth) / 2, behavior: 'auto' });
 }
 
 async function onAdd(r) {

@@ -1,6 +1,6 @@
 // Crate service worker: caches the app shell so it opens instantly and offline.
 // Discogs API calls are never cached.
-const VERSION = 'crate-v3';
+const VERSION = 'crate-v4';
 const SHELL = [
   './',
   'index.html',
