@@ -1,4 +1,4 @@
-import { $, $$, esc, clean, fmtDateTime, fmtNum, haptic, beep, unlockAudio, normCode } from './util.js';
+import { $, $$, esc, clean, fmtDateTime, fmtNum, haptic, normCode } from './util.js';
 import * as api from './discogs.js';
 import * as eng from './engine.js';
 import { Scanner, getDetector } from './scan.js';
@@ -323,7 +323,6 @@ function hitChip(r) {
 }
 
 async function startScanning() {
-  unlockAudio();
   try {
     ui.scanning = true;
     render();
@@ -352,7 +351,6 @@ function onHit(code) {
   ui.batch ||= eng.newBatch();
   eng.addScan(ui.batch, code);
   haptic();
-  if (S.settings.beep) beep();
   const stage = $('.scan-stage');
   stage?.classList.remove('flash');
   void stage?.offsetWidth;
@@ -965,10 +963,10 @@ function openSettings() {
           <span><b>Auto add exact matches</b><span class="muted small">When a barcode has exactly one exact match, add it right away using the grades and folder carried over from your last record. ${S.settings.firstAddConfirmed ? '' : 'Starts after your first add by hand.'} Edit any of them later in Log.</span></span>
           <input type="checkbox" id="autoAdd" ${S.settings.autoAdd ? 'checked' : ''}><i></i>
         </label>
-        <label class="toggle">
-          <span><b>Beep on each hit</b><span class="muted small">The iPhone silent switch mutes it. Haptics still tap.</span></span>
-          <input type="checkbox" id="beepToggle" ${S.settings.beep ? 'checked' : ''}><i></i>
-        </label>
+        <div class="toggle">
+          <span><b>Haptic on each hit</b><span class="muted small">Needs iOS 18 or later, with System Haptics on in iPhone Settings, Sounds and Haptics.</span></span>
+          <button class="btn glass small" id="hapticTest" type="button">Test</button>
+        </div>
       </section>
       <section class="card glass">
         <h3>Collection index</h3>
@@ -1013,13 +1011,9 @@ function openSettings() {
       eng.saveSettings();
       if (S.settings.autoAdd) eng.runPendingAutoAdds();
     }
-    if (e.target.id === 'beepToggle') {
-      S.settings.beep = e.target.checked;
-      eng.saveSettings();
-      if (S.settings.beep) { unlockAudio(); beep(); }
-    }
   });
   body.addEventListener('click', async (e) => {
+    if (e.target.closest('#hapticTest')) haptic();
     if (e.target.closest('#syncBtn')) eng.syncOwned();
     if (e.target.closest('#forgetBtn')) {
       if (await confirmSheet('Forget token', 'Crate will stop talking to Discogs on this device until you paste a token again.', 'Forget it', 'Keep it')) {

@@ -56,37 +56,26 @@ export function lsSet(key, value) {
   } catch {}
 }
 
-// Feedback on each barcode hit.
+// Haptic tap on each barcode hit. iPhone Safari has no vibration API; the only
+// way to get a tap from a web page is toggling a native switch control
+// (iOS 18 and later). It works on silent too. The switch must be rendered on
+// screen (just invisible) or Safari skips the tap.
 let hapticLabel;
+function hapticEl() {
+  if (hapticLabel?.isConnected) return hapticLabel;
+  hapticLabel = document.createElement('label');
+  hapticLabel.className = 'haptic-switch';
+  hapticLabel.setAttribute('aria-hidden', 'true');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.setAttribute('switch', '');
+  input.tabIndex = -1;
+  hapticLabel.append(input);
+  document.body.append(hapticLabel);
+  return hapticLabel;
+}
+
 export function haptic() {
-  try { navigator.vibrate?.(25); } catch {}
-  try {
-    hapticLabel ||= document.getElementById('hapticLabel');
-    hapticLabel?.click();
-  } catch {}
-}
-
-let audio;
-export function unlockAudio() {
-  try {
-    audio ||= new (window.AudioContext || window.webkitAudioContext)();
-    if (audio.state === 'suspended') audio.resume();
-  } catch {}
-}
-
-export function beep() {
-  if (!audio) return;
-  try {
-    const t = audio.currentTime;
-    const o = audio.createOscillator();
-    const g = audio.createGain();
-    o.type = 'sine';
-    o.frequency.setValueAtTime(1480, t);
-    g.gain.setValueAtTime(0.0001, t);
-    g.gain.exponentialRampToValueAtTime(0.22, t + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
-    o.connect(g).connect(audio.destination);
-    o.start(t);
-    o.stop(t + 0.14);
-  } catch {}
+  try { navigator.vibrate?.(30); } catch {}
+  try { hapticEl().click(); } catch {}
 }

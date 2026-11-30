@@ -411,7 +411,8 @@ mark { background: rgba(240, 68, 44, 0.28); color: inherit; border-radius: 5px; 
 .toast-bar { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: #FF7A2F; transform-origin: left; animation: drain linear forwards; }
 @keyframes drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
-.haptic-hidden { position: fixed; left: -100px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; overflow: hidden; }
+.haptic-switch { position: fixed; left: 0; bottom: 0; width: 52px; height: 32px; opacity: 0.01; pointer-events: none; z-index: 1; }
+.haptic-switch input { margin: 0; }
 
 @media (min-width: 700px) {
   .big-num { font-size: 104px; }

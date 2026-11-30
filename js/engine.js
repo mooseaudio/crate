@@ -34,7 +34,6 @@ export const S = {
   connectError: '',
   settings: {
     autoAdd: true,
-    beep: true,
     media: 'VG+',
     sleeve: 'VG+',
     folderId: null,
