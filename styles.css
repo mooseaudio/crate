@@ -229,6 +229,7 @@ img { display: block; }
   background: rgba(26, 13, 7, 0.45); color: #fff; font-size: 12px; font-weight: 700;
   -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
 }
+.scan-status { min-height: 16px; padding: 0 6px; margin-top: -6px; }
 .scan-counter { display: flex; align-items: baseline; gap: 12px; padding: 0 4px; }
 .hits { display: flex; gap: 10px; overflow-x: auto; scrollbar-width: none; padding: 2px 2px 6px; margin: 0 -16px; padding-left: 16px; padding-right: 16px; }
 .hits::-webkit-scrollbar { display: none; }

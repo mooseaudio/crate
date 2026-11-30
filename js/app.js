@@ -259,6 +259,7 @@ function renderScan() {
         <div class="scan-guide"><i></i></div>
         <div class="scan-tag"></div>
       </div>
+      <div class="scan-status muted small" id="scanStatus"></div>
       <div class="scan-counter">
         <div class="big-num" id="scanCount">0</div>
         <div class="muted" id="scanCountLabel">records this batch</div>
@@ -276,8 +277,8 @@ function renderScan() {
       haptic();
       toast('Saved for Review with no barcode');
     };
-    scanner = new Scanner($('#scanVideo'), onHit);
-    getDetector().catch(() => {});
+    scanner = new Scanner($('#scanVideo'), onHit, showScanStatus);
+    getDetector().catch((e) => showScanStatus({ engine: '', frames: 0, error: 'Barcode reader failed to load: ' + (e?.message || e) }));
   }
   $('.scan-banner', view).innerHTML = connectBanner();
   view.classList.toggle('live', ui.scanning);
@@ -290,6 +291,17 @@ function renderScan() {
   $('#scanHits').innerHTML = hits.length
     ? hits.map(hitChip).join('')
     : `<div class="hit empty muted">Point the camera at a barcode. Hits land here.</div>`;
+}
+
+function showScanStatus(st) {
+  const el = $('#scanStatus');
+  if (!el) return;
+  if (!ui.scanning && !st.error) { el.textContent = ''; return; }
+  const engine = st.engine === 'native' ? 'Built in reader' : st.engine === 'ZXing' ? 'ZXing reader' : st.engine === 'starting' ? 'Starting camera' : '';
+  const parts = [engine, st.frames ? `${fmtNum(st.frames)} frames read` : ''];
+  if (st.error) parts.push(clean(st.error));
+  el.textContent = parts.filter(Boolean).join(' · ');
+  el.classList.toggle('warn-text', !!st.error);
 }
 
 function hitChip(r) {
@@ -318,7 +330,9 @@ async function startScanning() {
     ui.scanning = false;
     render();
     const denied = e && (e.name === 'NotAllowedError' || e.name === 'SecurityError');
-    toast(denied ? 'Camera access was blocked. Allow it in Settings, Safari, Camera.' : 'Could not start the camera.', { duration: 5000 });
+    const why = clean(e?.message || e?.name || String(e));
+    toast(denied ? 'Camera access was blocked. Allow it in Settings, Apps, Safari, Camera.' : `Could not start scanning. ${why}`, { duration: 7000 });
+    showScanStatus({ engine: '', frames: 0, error: why });
   }
 }
 
