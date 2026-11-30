@@ -187,9 +187,10 @@ export const isOwned = (rid) => (S.owned[rid] || 0) > 0;
 // ---------- batches and scans ----------
 
 export function newBatch() {
-  S.settings.batchCounter = (S.settings.batchCounter || 0) + 1;
-  saveSettings();
-  const b = { id: uid(), n: S.settings.batchCounter, createdAt: Date.now() };
+  // Next number is one above the highest batch that still exists, so deleting
+  // the latest batch frees its number and clearing everything starts at 1 again.
+  const n = S.batches.reduce((m, b) => Math.max(m, b.n || 0), 0) + 1;
+  const b = { id: uid(), n, createdAt: Date.now() };
   S.batches.push(b);
   saveBatch(b);
   emit();

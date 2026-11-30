@@ -4,7 +4,7 @@ import * as eng from './engine.js';
 import { Scanner, getDetector } from './scan.js';
 
 const S = eng.S;
-const APP_VERSION = '13';
+const APP_VERSION = '14';
 
 // ---------- icons ----------
 const svg = (d, extra = '') =>
