@@ -1,6 +1,6 @@
 // Crate service worker: caches the app shell so it opens instantly and offline.
 // Discogs API calls are never cached.
-const VERSION = 'crate-v5';
+const VERSION = 'crate-v6';
 const SHELL = [
   './',
   'index.html',
@@ -38,7 +38,8 @@ self.addEventListener('fetch', (e) => {
   if (!sameOrigin && !isFont) return;
   // Network first for the app itself so updates show up, cache as fallback.
   e.respondWith(
-    fetch(e.request)
+    // no-cache: always revalidate with GitHub Pages instead of trusting the browser's 10 minute cache.
+    fetch(e.request, sameOrigin ? { cache: 'no-cache' } : undefined)
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();

@@ -4,6 +4,7 @@ import * as eng from './engine.js';
 import { Scanner, getDetector } from './scan.js';
 
 const S = eng.S;
+const APP_VERSION = '6';
 
 // ---------- icons ----------
 const svg = (d, extra = '') =>
@@ -981,7 +982,7 @@ function openSettings() {
         </div>
         <p class="muted small">Clearing only removes Crate's local lists. Nothing is removed from Discogs.</p>
       </section>
-      <p class="muted small center">Crate · version ${esc(window.CRATE_VERSION || '1')}</p>`;
+      <p class="muted small center">Crate · version ${APP_VERSION}</p>`;
   };
   const sig = () => [S.meta.username, api.hasToken(), S.connecting, S.connectError, S.syncing, S.ownedSyncedAt, S.settings.firstAddConfirmed, S.meta.folders.length].join('|');
   let last = sig();
