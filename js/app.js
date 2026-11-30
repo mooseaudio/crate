@@ -4,7 +4,7 @@ import * as eng from './engine.js';
 import { Scanner, getDetector } from './scan.js';
 
 const S = eng.S;
-const APP_VERSION = '10';
+const APP_VERSION = '11';
 
 // ---------- icons ----------
 const svg = (d, extra = '') =>
@@ -19,6 +19,7 @@ const ICON = {
   gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>'),
   close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
   camera: svg('<path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.3-2h5.2l1.3 2h1.6A2.5 2.5 0 0 1 20 8.5v8a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.5"/>'),
+  trash: svg('<path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 12.5a1.5 1.5 0 0 0 1.5 1.4h6a1.5 1.5 0 0 0 1.5-1.4l1-12.5M10 11v6M14 11v6"/>'),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
   prev: svg('<path d="M15 5l-7 7 7 7"/>'),
   next: svg('<path d="M9 5l7 7-7 7"/>'),
@@ -240,6 +241,23 @@ function confirmSheet(title, text, yes, no = 'Not yet') {
   });
 }
 
+function choiceSheet(title, text, choices) {
+  return new Promise((resolve) => {
+    const body = document.createElement('div');
+    body.innerHTML = `<p class="sheet-text">${text}</p>
+      <div class="stack">${choices.map((c) => `<button class="btn ${c.primary ? 'primary' : c.danger ? 'danger' : 'glass'} block" data-k="${esc(c.key)}">${esc(c.label)}</button>`).join('')}</div>`;
+    let answered = false;
+    const sh = openSheet(title, body, { onClose: () => { if (!answered) resolve(null); } });
+    body.onclick = (e) => {
+      const b = e.target.closest('[data-k]');
+      if (!b) return;
+      answered = true;
+      resolve(b.dataset.k);
+      sh.close();
+    };
+  });
+}
+
 // ---------- shared bits ----------
 function connectBanner() {
   if (api.hasToken() && S.meta.username) return '';
@@ -425,10 +443,41 @@ function renderInbox() {
     <div class="section-label">Batches</div>
     <div class="stack">
       ${batches.length ? batches.map(batchCard).join('') : `<div class="card glass empty muted">No batches yet. Start scanning to make one.</div>`}
-    </div>`;
+    </div>
+    ${batches.length ? `<p class="muted small center">Hold a batch to delete it.</p>` : ''}`;
   view.querySelector('[data-review-all]')?.addEventListener('click', () => go('review', { batch: null, mode: 'queue' }));
   view.querySelector('[data-parked]')?.addEventListener('click', () => go('review', { batch: null, mode: 'parked' }));
-  $$('[data-batch]', view).forEach((el) => (el.onclick = () => go('review', { batch: el.dataset.batch, mode: 'queue' })));
+  $$('[data-batch]', view).forEach((el) => {
+    let timer, sx, sy, held = false;
+    el.addEventListener('pointerdown', (e) => {
+      held = false; sx = e.clientX; sy = e.clientY;
+      timer = setTimeout(() => { held = true; confirmDeleteBatch(el.dataset.batch); }, 550);
+    });
+    el.addEventListener('pointermove', (e) => { if (Math.hypot(e.clientX - sx, e.clientY - sy) > 8) clearTimeout(timer); });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach((t) => el.addEventListener(t, () => clearTimeout(timer)));
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    el.onclick = () => { if (held) { held = false; return; } go('review', { batch: el.dataset.batch, mode: 'queue' }); };
+  });
+}
+
+async function confirmDeleteBatch(bid) {
+  const b = eng.batchById(bid);
+  if (!b) return;
+  const recs = eng.batchRecords(bid);
+  const added = recs.filter((r) => r.status === 'added').length;
+  const rest = recs.length - added;
+  const ok = await confirmSheet(
+    `Delete ${batchTitle(b)}?`,
+    `${rest} ${rest === 1 ? 'record' : 'records'} not on Discogs will be deleted from Crate.` +
+      (added ? ` The ${added} already added stay on Discogs and in Log.` : '') + ' This cannot be undone.',
+    'Delete batch',
+    'Keep it'
+  );
+  if (!ok) return;
+  if (ui.batch && ui.batch.id === bid) ui.batch = null;
+  if (ui.reviewBatch === bid) ui.reviewBatch = null;
+  eng.deleteBatch(bid);
+  toast(`${batchTitle(b)} deleted`);
 }
 
 function batchCard(b) {
@@ -566,6 +615,7 @@ function renderReview() {
       <button class="tile glass" data-tile="folder"><span class="tile-label">Folder</span><span class="tile-value" id="tFolder"></span></button>
     </div>
     <div class="row actions">
+      <button class="btn glass icon-only" id="deleteBtn" aria-label="Delete this record">${ICON.trash}</button>
       <button class="btn glass" id="skipBtn">${parked ? 'Next' : 'Skip'}</button>
       <button class="btn primary grow" id="addBtn">Add to Discogs</button>
     </div>`;
@@ -590,6 +640,11 @@ function renderReview() {
     else pickGrade(k, S.settings[k], (g) => { S.settings[k] = g; eng.saveSettings(); updateTiles(); });
   }));
   bindReviewSwitch(view);
+  $('#deleteBtn').onclick = () => {
+    const name = r.candidates[0] ? `${r.candidates[0].artist ? r.candidates[0].artist + ' · ' : ''}${r.candidates[0].title}` : r.barcode ? `Barcode ${r.barcode}` : 'No barcode';
+    eng.removeRecord(r);
+    toast('Deleted from Crate', { sub: name, duration: 5000, action: { label: 'Undo', fn: () => eng.restoreRecord(r) } });
+  };
   if (parked) {
     $('#skipBtn').onclick = () => stepParked(1);
     $('#skipBtn').disabled = q.length < 2;
@@ -1009,20 +1064,29 @@ async function onLogClick(e) {
   if (!r) return;
   const undo = e.target.closest('[data-undo]');
   if (undo) {
-    if (undo.dataset.armed !== '1') {
-      undo.dataset.armed = '1';
-      undo.textContent = 'Remove?';
-      undo.classList.add('armed');
-      setTimeout(() => { if (undo.isConnected) { undo.dataset.armed = ''; undo.textContent = 'Undo'; undo.classList.remove('armed'); } }, 3000);
-      return;
-    }
+    const a = r.added;
+    const choice = await choiceSheet(
+      'Remove from Discogs',
+      `<b>${esc(a.artist ? a.artist + ' · ' : '')}${esc(a.title)}</b> comes out of your Discogs collection. What should Crate do with it after that?`,
+      [
+        { key: 'review', label: 'Send it back to Review', primary: true },
+        { key: 'delete', label: 'Delete it from Crate too', danger: true },
+        { key: 'cancel', label: 'Keep it on Discogs' },
+      ]
+    );
+    if (choice !== 'review' && choice !== 'delete') return;
     undo.disabled = true;
     try {
       await eng.undoAdded(r);
-      toast('Removed from Discogs and sent back to Review');
+      if (choice === 'delete') {
+        eng.removeRecord(r);
+        toast('Removed from Discogs and deleted from Crate');
+      } else {
+        toast('Removed from Discogs and sent back to Review');
+      }
     } catch (err) {
       toast(err.message);
-      undo.disabled = false;
+      if (undo.isConnected) undo.disabled = false;
     }
     return;
   }

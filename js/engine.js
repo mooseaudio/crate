@@ -62,7 +62,8 @@ const reportError = (msg) => errorListeners.forEach((fn) => fn(msg));
 
 export const saveSettings = () => lsSet(SETTINGS_KEY, S.settings);
 const saveMeta = () => lsSet(META_KEY, S.meta);
-const saveRecord = (r) => db.put('records', r).catch(() => {});
+// Records deleted while a lookup was in flight must not be written back.
+const saveRecord = (r) => (S.records.includes(r) ? db.put('records', r).catch(() => {}) : Promise.resolve());
 const saveBatch = (b) => db.put('batches', b).catch(() => {});
 const saveOwned = () => db.cacheSet('owned', { map: S.owned, at: S.ownedSyncedAt });
 
@@ -242,6 +243,38 @@ export function unskip(r) {
   emit();
 }
 
+// Delete a record from Crate only (it was never on Discogs, or was already removed).
+export function removeRecord(r) {
+  const i = S.records.indexOf(r);
+  if (i >= 0) S.records.splice(i, 1);
+  db.del('records', r.id).catch(() => {});
+  emit();
+}
+
+export function restoreRecord(r) {
+  if (!S.records.includes(r)) S.records.push(r);
+  saveRecord(r);
+  emit();
+  if (r.status === 'matching') pump();
+}
+
+// Delete a batch and every record in it that is not on Discogs. Records already
+// added stay on Discogs and in Log.
+export function deleteBatch(bid) {
+  const recs = batchRecords(bid);
+  const onDiscogs = (r) => r.status === 'added' || r.status === 'adding' || r.status === 'staged';
+  const gone = recs.filter((r) => !onDiscogs(r));
+  for (const r of gone) {
+    const i = S.records.indexOf(r);
+    if (i >= 0) S.records.splice(i, 1);
+    db.del('records', r.id).catch(() => {});
+  }
+  S.batches = S.batches.filter((b) => b.id !== bid);
+  db.del('batches', bid).catch(() => {});
+  emit();
+  return { removed: gone.length, kept: recs.length - gone.length };
+}
+
 export const parkedList = () => S.records.filter((r) => r.status === 'parked').sort((a, b) => a.parkedAt - b.parkedAt);
 
 // ---------- matching ----------
@@ -342,6 +375,7 @@ async function matchRecord(r) {
 }
 
 function maybeAutoAdd(r) {
+  if (!S.records.includes(r)) return; // deleted while it was being matched
   const s = S.settings;
   if (!s.autoAdd || !s.firstAddConfirmed || !isReady() || !s.folderId) return;
   const c = r.candidates.find((x) => x.reasons.includes('barcode'));

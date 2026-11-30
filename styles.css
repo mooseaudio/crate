@@ -169,6 +169,9 @@ img { display: block; }
 .btn.small { height: 38px; padding: 0 16px; font-size: 14px; }
 .btn.block { width: 100%; }
 .btn svg { width: 20px; height: 20px; }
+.btn.icon-only { width: 54px; padding: 0; flex: none; }
+.btn.danger { background: var(--accent); color: #fff; }
+.batch { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 .btn.armed { background: var(--accent); color: #fff; border-color: transparent; }
 
 /* ---------- tabbar ---------- */
