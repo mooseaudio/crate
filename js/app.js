@@ -4,7 +4,7 @@ import * as eng from './engine.js';
 import { Scanner, getDetector } from './scan.js';
 
 const S = eng.S;
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 
 // ---------- icons ----------
 const svg = (d, extra = '') =>
@@ -31,6 +31,8 @@ const BADGE = { runout: 'Runout match', catalog: 'Catalog match', barcode: 'Barc
 const ui = {
   tab: 'scan',
   reviewBatch: null,
+  reviewMode: 'queue',
+  parkedIdx: 0,
   active: 0,
   reviewKey: '',
   logQuery: '',
@@ -78,6 +80,7 @@ function go(tab, opts = {}) {
   if (ui.tab === 'scan' && tab !== 'scan') stopScanning();
   ui.tab = tab;
   if ('batch' in opts) ui.reviewBatch = opts.batch;
+  if ('mode' in opts) ui.reviewMode = opts.mode;
   $$('.view').forEach((v) => (v.hidden = v.dataset.view !== tab));
   $$('#tabbar .tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   if (tab === 'review') ui.reviewKey = '';
@@ -213,9 +216,10 @@ document.addEventListener('click', (e) => {
 });
 
 function counts(records) {
-  const c = { total: records.length, added: 0, review: 0, nomatch: 0, matching: 0 };
+  const c = { total: records.length, added: 0, review: 0, nomatch: 0, matching: 0, parked: 0 };
   for (const r of records) {
     if (r.status === 'added') c.added++;
+    else if (r.status === 'parked') c.parked++;
     else if (r.status === 'review') c.review++;
     else if (r.status === 'nomatch') c.nomatch++;
     else if (r.status === 'matching' || r.status === 'adding' || r.status === 'staged') c.matching++;
@@ -316,6 +320,7 @@ function hitChip(r) {
   else if (r.status === 'adding') line = 'Adding…';
   else if (r.status === 'review') line = r.autoEligible ? 'Exact match' : `${r.candidates.length} pressings`;
   else if (r.status === 'nomatch') { line = 'No match'; cls = 'warn'; }
+  else if (r.status === 'parked') { line = 'Needs review'; cls = 'warn'; }
   const name = r.added ? r.added.title : top ? top.title : r.barcode || 'Record';
   return `<div class="hit glass ${cls}">
       <div class="hit-title">${esc(name)}</div>
@@ -380,12 +385,14 @@ function renderInbox() {
       <div class="muted">${waiting === 1 ? 'record waiting for review' : 'records waiting for review'}</div>
     </div>
     ${waiting ? `<button class="btn primary block" data-review-all>Review all</button>` : ''}
+    ${eng.parkedList().length ? `<button class="btn glass block" data-parked>Needs review (${eng.parkedList().length})</button>` : ''}
     <div class="section-label">Batches</div>
     <div class="stack">
       ${batches.length ? batches.map(batchCard).join('') : `<div class="card glass empty muted">No batches yet. Start scanning to make one.</div>`}
     </div>`;
-  view.querySelector('[data-review-all]')?.addEventListener('click', () => go('review', { batch: null }));
-  $$('[data-batch]', view).forEach((el) => (el.onclick = () => go('review', { batch: el.dataset.batch })));
+  view.querySelector('[data-review-all]')?.addEventListener('click', () => go('review', { batch: null, mode: 'queue' }));
+  view.querySelector('[data-parked]')?.addEventListener('click', () => go('review', { batch: null, mode: 'parked' }));
+  $$('[data-batch]', view).forEach((el) => (el.onclick = () => go('review', { batch: el.dataset.batch, mode: 'queue' })));
 }
 
 function batchCard(b) {
@@ -403,7 +410,8 @@ function batchCard(b) {
       </div>
       <div class="stats">
         <span class="stat ok"><b>${c.added}</b> Added</span>
-        <span class="stat"><b>${c.review}</b> Needs review</span>
+        <span class="stat"><b>${c.review}</b> To review</span>
+        ${c.parked ? `<span class="stat"><b>${c.parked}</b> Needs review</span>` : ''}
         <span class="stat warn"><b>${c.nomatch}</b> No match</span>
         ${c.matching ? `<span class="stat"><b>${c.matching}</b> Matching</span>` : ''}
       </div>
@@ -413,27 +421,73 @@ function batchCard(b) {
 
 // ---------- Review ----------
 function currentRecord() {
-  let q = eng.reviewQueue(ui.reviewBatch);
+  if (ui.reviewMode === 'parked') {
+    const list = eng.parkedList();
+    if (ui.parkedIdx >= list.length) ui.parkedIdx = Math.max(0, list.length - 1);
+    return { q: list, r: list[ui.parkedIdx] };
+  }
+  const q = eng.reviewQueue(ui.reviewBatch);
   return { q, r: q[0] };
+}
+
+function reviewSwitch() {
+  const qn = eng.reviewQueue().length;
+  const pn = eng.parkedList().length;
+  return `<div class="segmented glass">
+      <button data-mode="queue" class="${ui.reviewMode === 'queue' ? 'on' : ''}">Queue <b>${fmtNum(qn)}</b></button>
+      <button data-mode="parked" class="${ui.reviewMode === 'parked' ? 'on' : ''}">Needs review <b>${fmtNum(pn)}</b></button>
+    </div>`;
+}
+
+function bindReviewSwitch(view) {
+  $$('[data-mode]', view).forEach((b) => (b.onclick = () => {
+    if (ui.reviewMode === b.dataset.mode) return;
+    ui.reviewMode = b.dataset.mode;
+    if (ui.reviewMode === 'queue') ui.reviewBatch = null;
+    ui.reviewKey = '';
+    render();
+  }));
+}
+
+function stepParked(d) {
+  const n = eng.parkedList().length;
+  if (n < 2) return;
+  ui.parkedIdx = (ui.parkedIdx + d + n) % n;
+  render();
 }
 
 function renderReview() {
   const view = $('#view-review');
   const { q, r } = currentRecord();
-  const key = r ? `${r.id}:${r.rev}:${r.status}:${ui.reviewBatch}` : `none:${ui.reviewBatch}:${eng.reviewQueue().length}:${S.records.filter((x) => x.status === 'matching').length}`;
+  const key = r
+    ? `${ui.reviewMode}:${ui.parkedIdx}:${r.id}:${r.rev}:${r.status}:${ui.reviewBatch}`
+    : `none:${ui.reviewMode}:${ui.reviewBatch}:${eng.reviewQueue().length}:${eng.parkedList().length}:${S.records.filter((x) => x.status === 'matching').length}`;
   if (key === ui.reviewKey) {
     const left = $('#reviewLeft', view);
-    if (left) left.textContent = fmtNum(q.length);
+    if (left) left.textContent = ui.reviewMode === 'parked' ? `${ui.parkedIdx + 1} of ${q.length}` : fmtNum(q.length);
+    const sw = $('.segmented', view);
+    if (sw) { sw.outerHTML = reviewSwitch(); bindReviewSwitch(view); }
     updateReviewActive();
     return;
   }
   ui.reviewKey = key;
   ui.active = 0;
 
+  if (!r && ui.reviewMode === 'parked') {
+    view.innerHTML = `${reviewSwitch()}
+      <div class="hero center">
+        <div class="big-num">0</div>
+        <div class="muted">Nothing in Needs review</div>
+        <div class="muted small">Records you skip land here until you add them.</div>
+      </div>`;
+    bindReviewSwitch(view);
+    return;
+  }
+
   if (!r) {
     const matching = S.records.filter((x) => x.status === 'matching').length;
     const all = eng.reviewQueue().length;
-    view.innerHTML = `${connectBanner()}
+    view.innerHTML = `${connectBanner()}${reviewSwitch()}
       <div class="hero center">
         <div class="big-num">0</div>
         <div class="muted">${ui.reviewBatch ? `${esc(batchTitle(eng.batchById(ui.reviewBatch)))} is all done` : 'Nothing waiting for review'}</div>
@@ -441,20 +495,28 @@ function renderReview() {
       </div>
       ${ui.reviewBatch && all ? `<button class="btn primary block" data-all>Review everything else (${all})</button>` : ''}`;
     view.querySelector('[data-all]')?.addEventListener('click', () => go('review', { batch: null }));
+    bindReviewSwitch(view);
     return;
   }
 
   const b = eng.batchById(r.batchId);
   const cands = r.candidates || [];
+  const parked = ui.reviewMode === 'parked';
   view.innerHTML = `
     ${connectBanner()}
-    <div class="review-head">
+    ${reviewSwitch()}
+    <div class="review-head ${parked ? 'swipeable' : ''}" id="reviewHead">
       <div>
         <div class="eyebrow">${esc(batchTitle(b))}</div>
         <div class="muted small">Scanned ${esc(fmtDateTime(b?.createdAt || r.scannedAt))}</div>
         <div class="muted small">${r.barcode ? `Barcode ${esc(r.barcode)}` : 'No barcode'}</div>
       </div>
-      <div class="left"><span class="big-num sm" id="reviewLeft">${fmtNum(q.length)}</span><span class="muted small">left</span></div>
+      ${parked
+        ? `<div class="left parked-nav">
+            <div class="row"><button class="icon-btn" data-step="-1" aria-label="Previous record" ${q.length < 2 ? 'disabled' : ''}>${ICON.prev}</button><button class="icon-btn" data-step="1" aria-label="Next record" ${q.length < 2 ? 'disabled' : ''}>${ICON.next}</button></div>
+            <span class="muted small" id="reviewLeft">${ui.parkedIdx + 1} of ${q.length}</span>
+          </div>`
+        : `<div class="left"><span class="big-num sm" id="reviewLeft">${fmtNum(q.length)}</span><span class="muted small">left</span></div>`}
     </div>
     <div class="double-warn" id="doubleWarn" hidden>DOUBLE · This pressing is already in your collection. Adding it again keeps both.</div>
     <div class="carousel" id="carousel">
@@ -468,7 +530,7 @@ function renderReview() {
       <button class="tile glass" data-tile="folder"><span class="tile-label">Folder</span><span class="tile-value" id="tFolder"></span></button>
     </div>
     <div class="row actions">
-      <button class="btn glass" id="skipBtn">Skip</button>
+      <button class="btn glass" id="skipBtn">${parked ? 'Next' : 'Skip'}</button>
       <button class="btn primary grow" id="addBtn">Add to Discogs</button>
     </div>`;
 
@@ -491,7 +553,31 @@ function renderReview() {
     if (k === 'folder') pickFolder(S.settings.folderId, (id) => { S.settings.folderId = id; eng.saveSettings(); updateTiles(); });
     else pickGrade(k, S.settings[k], (g) => { S.settings[k] = g; eng.saveSettings(); updateTiles(); });
   }));
-  $('#skipBtn').onclick = () => { eng.skip(r); toast('Moved to the end of the queue'); };
+  bindReviewSwitch(view);
+  if (parked) {
+    $('#skipBtn').onclick = () => stepParked(1);
+    $('#skipBtn').disabled = q.length < 2;
+    $$('[data-step]', view).forEach((btn) => (btn.onclick = () => stepParked(Number(btn.dataset.step))));
+    // Swipe the header left or right to move between records.
+    const head = $('#reviewHead', view);
+    let sx = null, sy = 0;
+    head.addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+    head.addEventListener('touchend', (e) => {
+      if (sx == null) return;
+      const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+      sx = null;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) stepParked(dx < 0 ? 1 : -1);
+    });
+  } else {
+    $('#skipBtn').onclick = () => {
+      eng.skip(r);
+      toast('Moved to Needs review', {
+        sub: r.candidates[0] ? `${r.candidates[0].artist ? r.candidates[0].artist + ' · ' : ''}${r.candidates[0].title}` : r.barcode ? `Barcode ${r.barcode}` : 'No barcode',
+        duration: 5000,
+        action: { label: 'Undo', fn: () => eng.unskip(r) },
+      });
+    };
+  }
   $('#addBtn').onclick = () => onAdd(r);
 
   const form = $('#noneForm', view);
@@ -787,6 +873,8 @@ async function onAdd(r) {
 
 function stageAdd(r, c, opts) {
   commitStaged();
+  const prev = r.status;
+  opts = { ...opts, restore: prev };
   r.status = 'staged';
   const timer = setTimeout(commitStaged, 5000);
   ui.staged = { r, c, opts, timer };
@@ -800,7 +888,7 @@ function stageAdd(r, c, opts) {
         if (!ui.staged || ui.staged.r !== r) return;
         clearTimeout(ui.staged.timer);
         ui.staged = null;
-        r.status = 'review';
+        r.status = prev;
         eng.emit();
       },
     },

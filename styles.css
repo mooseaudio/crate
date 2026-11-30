@@ -263,6 +263,12 @@ img { display: block; }
 .progress i { display: block; height: 100%; background: var(--press); border-radius: 6px; }
 
 /* ---------- review ---------- */
+.segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 999px; }
+.segmented button { height: 42px; border-radius: 999px; font-weight: 700; font-size: 14px; color: var(--text-2); }
+.segmented button b { font-weight: 800; margin-left: 4px; }
+.segmented button.on { background: var(--btn); color: var(--btn-text); }
+.parked-nav { gap: 6px; }
+.parked-nav .icon-btn:disabled { opacity: 0.3; }
 .review-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; padding: 0 4px; }
 .review-head .left { display: flex; flex-direction: column; align-items: flex-end; }
 .double-warn {

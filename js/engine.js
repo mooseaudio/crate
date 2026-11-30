@@ -82,7 +82,7 @@ export async function init() {
   for (const r of S.records) {
     // An add that never finished (app closed mid request) goes back to Review.
     if (r.status === 'adding' || r.status === 'staged') {
-      r.status = 'review';
+      r.status = r.parkedAt ? 'parked' : 'review';
       saveRecord(r);
     }
   }
@@ -223,11 +223,26 @@ export function reviewQueue(batchId) {
     .sort((a, b) => a.order - b.order);
 }
 
+// Skip parks a record in Needs review: out of the queue, never sent to Discogs
+// until you add it from there.
 export function skip(r) {
-  r.order = nextOrder();
+  r.prevStatus = r.status;
+  r.status = 'parked';
+  r.parkedAt = Date.now();
   saveRecord(r);
   emit();
 }
+
+export function unskip(r) {
+  if (r.status !== 'parked') return;
+  r.status = r.prevStatus || 'review';
+  delete r.parkedAt;
+  delete r.prevStatus;
+  saveRecord(r);
+  emit();
+}
+
+export const parkedList = () => S.records.filter((r) => r.status === 'parked').sort((a, b) => a.parkedAt - b.parkedAt);
 
 // ---------- matching ----------
 
@@ -475,7 +490,7 @@ export function add(r, cand, opts) {
   return job;
 }
 
-async function doAdd(r, cand, { media, sleeve, folderId, auto }) {
+async function doAdd(r, cand, { media, sleeve, folderId, auto, restore }) {
   const u = S.meta.username;
   try {
     let double = isOwned(cand.id);
@@ -512,7 +527,7 @@ async function doAdd(r, cand, { media, sleeve, folderId, auto }) {
     }
     return r;
   } catch (e) {
-    r.status = 'review';
+    r.status = restore || 'review';
     saveRecord(r);
     emit();
     reportError(e.message);
@@ -527,6 +542,7 @@ export async function undoAdded(r) {
   S.owned[a.releaseId] = Math.max(0, (S.owned[a.releaseId] || 1) - 1);
   saveOwned();
   r.added = null;
+  delete r.parkedAt;
   r.autoEligible = false;
   r.status = 'review';
   r.order = S.records.reduce((m, x) => Math.min(m, x.order || 0), Infinity) - 1;
