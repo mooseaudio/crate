@@ -350,23 +350,47 @@ export function setHint(r, hint) {
 }
 
 // Manual search from the "None of these?" card.
-export async function manualSearch(r, { query, runout }) {
+async function textSearch(q) {
+  const [byText, byCat] = await Promise.all([api.search(q), api.searchCatno(q).catch(() => ({ results: [] }))]);
+  const seen = new Set();
+  const merged = [...(byCat.results || []), ...(byText.results || [])].filter((x) => !seen.has(x.id) && seen.add(x.id));
+  return { candidates: merged.map(toCandidate), catHit: !!byCat.results?.length };
+}
+
+// Manual search from the "None of these?" card.
+// Returns { searched, checked, matched } so the UI can say what happened.
+export async function manualSearch(r, { query, runout }, onProgress = () => {}) {
   const q = String(query || '').trim();
+  const ro = String(runout || '').trim();
+  const out = { searched: false, checked: 0, matched: 0 };
+  r.hint = { ...(r.hint || {}), runout: ro };
   if (q) {
-    const [byText, byCat] = await Promise.all([api.search(q), api.searchCatno(q).catch(() => ({ results: [] }))]);
-    const seen = new Set();
-    const merged = [...(byCat.results || []), ...(byText.results || [])].filter((x) => !seen.has(x.id) && seen.add(x.id));
-    r.candidates = merged.map(toCandidate);
-    r.hint = { ...(r.hint || {}), query: q };
-    if (byCat.results?.length) r.hint.catno = r.hint.catno || q;
+    onProgress('Searching Discogs…');
+    const res = await textSearch(q);
+    r.candidates = res.candidates;
+    r.hint.query = q;
+    if (res.catHit) r.hint.catno = r.hint.catno || q;
+    out.searched = true;
+  } else if (ro && !r.candidates.length) {
+    // Nothing to check yet: let Discogs search the runout text itself.
+    onProgress('Searching Discogs for that runout…');
+    r.candidates = (await textSearch(ro)).candidates;
+    out.searched = true;
   }
-  if (runout != null) r.hint = { ...(r.hint || {}), runout: String(runout).trim() };
   applyReasons(r);
-  if (r.hint?.runout) await checkRunouts(r);
+  if (normCode(ro).length >= 3) {
+    const res = await checkRunouts(r, onProgress);
+    out.checked = res.checked;
+    out.matched = res.matched;
+  } else {
+    for (const c of r.candidates) { c.reasons = c.reasons.filter((x) => x !== 'runout'); c.runoutHit = ''; }
+  }
   rank(r);
+  r.hint.lastResult = out;
   if (r.candidates.length && r.status === 'nomatch') r.status = 'review';
   saveRecord(r);
   emit();
+  return out;
 }
 
 const relMem = new Map();
@@ -395,20 +419,28 @@ export async function releaseDetails(id) {
 
 export const runoutsOf = (rel) => rel.identifiers.filter((i) => /matrix|runout/i.test(i.type));
 
-async function checkRunouts(r) {
+const RUNOUT_CHECK_MAX = 60;
+
+async function checkRunouts(r, onProgress = () => {}) {
   const text = normCode(r.hint?.runout);
-  if (text.length < 3) return;
-  for (const c of r.candidates.slice(0, 12)) {
+  const list = r.candidates.slice(0, RUNOUT_CHECK_MAX);
+  let checked = 0;
+  let matched = 0;
+  for (const c of list) {
+    onProgress(`Checking runouts ${checked + 1} of ${list.length}…`);
     try {
       const rel = await releaseDetails(c.id);
-      const hit = runoutsOf(rel).some((i) => {
+      const hit = runoutsOf(rel).find((i) => {
         const v = normCode(i.value);
         return v.length >= 3 && (v.includes(text) || text.includes(v));
       });
       c.reasons = c.reasons.filter((x) => x !== 'runout');
-      if (hit) c.reasons.push('runout');
+      c.runoutHit = hit ? hit.value : '';
+      if (hit) { c.reasons.push('runout'); matched++; }
+      checked++;
     } catch {}
   }
+  return { checked, matched };
 }
 
 // ---------- adding ----------

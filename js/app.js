@@ -498,19 +498,29 @@ function renderReview() {
     if (!query && !runout) return form.query.focus();
     if (!api.hasToken()) return openSettings();
     const status = $('#noneStatus', view);
-    status.textContent = runout && !query ? 'Checking runouts…' : 'Searching Discogs…';
-    form.querySelector('button').disabled = true;
+    const btn = form.querySelector('button');
+    btn.disabled = true;
     try {
-      await eng.manualSearch(r, { query, runout });
-      const st = $('#noneStatus');
-      if (st && !r.candidates.length) st.textContent = 'No results. Try fewer words.';
+      const res = await eng.manualSearch(r, { query, runout }, (msg) => { if (status.isConnected) status.textContent = msg; });
+      const msg = searchResultText(r, res);
+      if (msg) toast(msg, { duration: 4500 });
     } catch (err) {
-      status.textContent = clean(err.message);
+      if (status.isConnected) status.textContent = clean(err.message);
     } finally {
-      form.querySelector('button').disabled = false;
+      if (btn.isConnected) btn.disabled = false;
     }
   };
   updateReviewActive();
+}
+
+function searchResultText(r, res) {
+  if (!res) return '';
+  if (!r.candidates.length) return res.searched ? 'No results on Discogs. Try fewer words.' : '';
+  if (!res.checked && !res.matched) return res.searched ? `${r.candidates.length} results, best first` : '';
+  const capped = r.candidates.length > res.checked ? ` (checked the first ${res.checked})` : '';
+  if (res.matched === 1) return 'Runout match found. It is the first card.';
+  if (res.matched > 1) return `${res.matched} runout matches, shown first${capped}`;
+  return `No runout match in ${res.checked} ${res.checked === 1 ? 'pressing' : 'pressings'}${capped}`;
 }
 
 function pressCard(c, i, n) {
@@ -523,6 +533,7 @@ function pressCard(c, i, n) {
     ['Year', c.year],
     ['Format', (c.formats || []).join(', ')],
   ].filter(([, v]) => v);
+  const runoutRow = c.runoutHit ? `<div class="press-runout"><dt>Runout match</dt><dd>${esc(c.runoutHit)}</dd></div>` : '';
   return `<article class="press-card" data-idx="${i}">
       <div class="press-top">
         ${c.thumb ? `<img class="press-thumb" src="${esc(c.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<div class="press-thumb blank"></div>`}
@@ -530,7 +541,7 @@ function pressCard(c, i, n) {
       </div>
       <div class="press-artist">${esc(c.artist)}</div>
       <div class="press-title">${esc(c.title)}</div>
-      <dl class="press-meta">${meta.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
+      <dl class="press-meta">${meta.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}${runoutRow}</dl>
       <div class="press-foot"><span>${i + 1} of ${n}</span><span>Hold for details</span></div>
     </article>`;
 }
@@ -540,7 +551,8 @@ function noneCard(r) {
   const heading = r.candidates?.length ? 'None of these?' : r.noBarcode ? 'No barcode' : 'No match yet';
   return `<article class="press-card none-card" data-idx="none">
       <div class="press-title">${heading}</div>
-      <p class="none-text">Search Discogs by artist, title or catalog number. Add runout text from the dead wax to find the exact pressing.</p>
+      <p class="none-text">Search Discogs by artist, title or catalog number. Add runout text from the dead wax to find the exact pressing. Runout alone checks the pressings above, or searches Discogs if there are none.</p>
+      ${h.lastResult ? `<p class="none-text"><b>Last search:</b> ${esc(searchResultText(r, h.lastResult))}</p>` : ''}
       <form id="noneForm" class="none-form" autocomplete="off">
         <input name="query" placeholder="Artist, title or catalog number" value="${esc(h.query || '')}" enterkeyhint="search">
         <input name="runout" placeholder="Runout or matrix text" value="${esc(h.runout || '')}" enterkeyhint="search">

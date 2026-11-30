@@ -285,6 +285,8 @@ img { display: block; }
 .press-meta div { min-width: 0; }
 .press-meta dt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.7; font-weight: 700; }
 .press-meta dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.press-runout { grid-column: 1 / -1; padding: 10px 12px; border-radius: 16px; background: rgba(255, 255, 255, 0.16); border: 1px solid rgba(255, 255, 255, 0.3); }
+.press-runout dd { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 13px; }
 .press-foot { margin-top: auto; padding-top: 14px; display: flex; justify-content: space-between; font-size: 12px; opacity: 0.75; font-weight: 600; }
 .none-card { background: var(--glass); color: var(--text); border: 1px solid var(--glass-line); -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); box-shadow: var(--shadow); }
 .none-text { color: var(--text-2); font-size: 14px; margin: 4px 0 8px; }
