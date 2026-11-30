@@ -4,7 +4,7 @@ import * as eng from './engine.js';
 import { Scanner, getDetector } from './scan.js';
 
 const S = eng.S;
-const APP_VERSION = '11';
+const APP_VERSION = '12';
 
 // ---------- icons ----------
 const svg = (d, extra = '') =>
@@ -174,7 +174,41 @@ function openSheet(title, body, { onClose } = {}) {
   };
   wrap.querySelector('.sheet-backdrop').onclick = close;
   wrap.querySelector('.sheet-close').onclick = close;
+  dragToClose(wrap, close);
   return { el: bodyEl, close };
+}
+
+// Drag the grab bar (or the title row) down to close a sheet.
+function dragToClose(wrap, close) {
+  const sheet = wrap.querySelector('.sheet');
+  const backdrop = wrap.querySelector('.sheet-backdrop');
+  let startY = null, dy = 0, t0 = 0, id = null;
+  const handles = [wrap.querySelector('.grabber'), wrap.querySelector('.sheet-head')];
+  for (const h of handles) {
+    h.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button')) return;
+      startY = e.clientY; dy = 0; t0 = performance.now(); id = e.pointerId;
+      h.setPointerCapture?.(id);
+      sheet.classList.add('dragging');
+    });
+    h.addEventListener('pointermove', (e) => {
+      if (startY == null || e.pointerId !== id) return;
+      dy = Math.max(0, e.clientY - startY);
+      sheet.style.transform = `translate(-50%, ${dy}px)`;
+      backdrop.style.opacity = String(Math.max(0, 1 - dy / 400));
+    });
+    const end = (e) => {
+      if (startY == null || e.pointerId !== id) return;
+      startY = null;
+      sheet.classList.remove('dragging');
+      const fast = dy / Math.max(1, performance.now() - t0) > 0.6;
+      sheet.style.transform = '';
+      backdrop.style.opacity = '';
+      if (dy > 90 || (fast && dy > 20)) close();
+    };
+    h.addEventListener('pointerup', end);
+    h.addEventListener('pointercancel', end);
+  }
 }
 
 function pickGrade(kind, current, cb) {
