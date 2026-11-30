@@ -421,6 +421,9 @@ mark { background: rgba(240, 68, 44, 0.28); color: inherit; border-radius: 5px; 
 }
 :root[data-theme="dark"] .toast { background: #FFF4EA; color: #2B140A; }
 .toast.show { transform: none; opacity: 1; }
+.toast { touch-action: none; cursor: grab; }
+.toast.dragging { transition: none; }
+.toast::before { content: ''; position: absolute; top: 5px; left: 50%; width: 32px; height: 4px; margin-left: -16px; border-radius: 4px; background: currentColor; opacity: 0.25; }
 .toast-text { flex: 1; min-width: 0; font-weight: 700; font-size: 15px; }
 .toast-sub { font-weight: 500; font-size: 13px; opacity: 0.75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .toast-btn { flex: none; height: 40px; padding: 0 18px; border-radius: 999px; background: #FF7A2F; color: #1A0D07; font-weight: 800; }

@@ -4,7 +4,7 @@ import * as eng from './engine.js';
 import { Scanner, getDetector } from './scan.js';
 
 const S = eng.S;
-const APP_VERSION = '9';
+const APP_VERSION = '10';
 
 // ---------- icons ----------
 const svg = (d, extra = '') =>
@@ -102,6 +102,42 @@ function toast(text, { action, duration = 3200, sub } = {}) {
   requestAnimationFrame(() => el.classList.add('show'));
   if (action) el.querySelector('.toast-btn').onclick = () => { action.fn(); hideToast(); };
   toastTimer = setTimeout(hideToast, duration);
+  swipeToDismiss(el);
+}
+
+// Drag a toast down to get it out of the way. Hiding it does not cancel
+// anything: a pending add still goes through when its 5 seconds are up.
+function swipeToDismiss(el) {
+  let startY = null, dy = 0, t0 = 0, id = null;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.toast-btn')) return;
+    startY = e.clientY; dy = 0; t0 = performance.now(); id = e.pointerId;
+    el.setPointerCapture?.(id);
+    el.classList.add('dragging');
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (startY == null || e.pointerId !== id) return;
+    dy = Math.max(0, e.clientY - startY);
+    el.style.transform = `translateY(${dy}px)`;
+    el.style.opacity = String(Math.max(0.2, 1 - dy / 160));
+  });
+  const end = (e) => {
+    if (startY == null || e.pointerId !== id) return;
+    startY = null;
+    el.classList.remove('dragging');
+    const fast = dy / Math.max(1, performance.now() - t0) > 0.5;
+    if (dy > 40 || (fast && dy > 12)) {
+      clearTimeout(toastTimer);
+      el.style.transform = 'translateY(140%)';
+      el.style.opacity = '0';
+      setTimeout(() => el.remove(), 220);
+    } else {
+      el.style.transform = '';
+      el.style.opacity = '';
+    }
+  };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
 }
 function hideToast() {
   const el = $('#toast-root').firstElementChild;
