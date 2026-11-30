@@ -446,3 +446,14 @@ mark { background: rgba(240, 68, 44, 0.28); color: inherit; border-radius: 5px; 
   .big-num { font-size: 104px; }
   .press-card { flex-basis: 70%; }
 }
+
+/* Label photos */
+.photo-btn { margin-top: 8px; gap: 6px; }
+.photo-btn svg { width: 18px; height: 18px; }
+.photo-block { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 10px; }
+.photo-thumb { width: 96px; height: 96px; object-fit: cover; border-radius: 18px; background: var(--hair); }
+.photo-read { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; font-size: 14px; }
+.photo-read div { display: contents; }
+.photo-read dt { color: var(--text-2); }
+.photo-read dd { margin: 0; word-break: break-word; }
+.steps { margin: 0 0 14px; padding-left: 22px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 1.4; }

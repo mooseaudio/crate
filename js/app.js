@@ -4,7 +4,8 @@ import * as eng from './engine.js';
 import { Scanner, getDetector } from './scan.js';
 
 const S = eng.S;
-const APP_VERSION = '14';
+const APP_VERSION = '15';
+const SHORTCUT_NAME = 'Crate Photos';
 
 // ---------- icons ----------
 const svg = (d, extra = '') =>
@@ -474,6 +475,7 @@ function renderInbox() {
     </div>
     ${waiting ? `<button class="btn primary block" data-review-all>Review all</button>` : ''}
     ${eng.parkedList().length ? `<button class="btn glass block" data-parked>Needs review (${eng.parkedList().length})</button>` : ''}
+    ${eng.photosWaiting().length ? `<button class="btn glass block" data-import>Import photo results (${eng.photosWaiting().length} waiting)</button>` : ''}
     <div class="section-label">Batches</div>
     <div class="stack">
       ${batches.length ? batches.map(batchCard).join('') : `<div class="card glass empty muted">No batches yet. Start scanning to make one.</div>`}
@@ -481,6 +483,7 @@ function renderInbox() {
     ${batches.length ? `<p class="muted small center">Hold a batch to delete it.</p>` : ''}`;
   view.querySelector('[data-review-all]')?.addEventListener('click', () => go('review', { batch: null, mode: 'queue' }));
   view.querySelector('[data-parked]')?.addEventListener('click', () => go('review', { batch: null, mode: 'parked' }));
+  view.querySelector('[data-import]')?.addEventListener('click', importResults);
   $$('[data-batch]', view).forEach((el) => {
     let timer, sx, sy, held = false;
     el.addEventListener('pointerdown', (e) => {
@@ -518,7 +521,7 @@ function batchCard(b) {
   const recs = eng.batchRecords(b.id);
   const c = counts(recs);
   const photos = recs.filter((r) => r.photo?.requested);
-  const photosDone = photos.filter((r) => r.photo?.result).length;
+  const photosDone = photos.filter((r) => r.photo?.processedAt).length;
   return `<button class="card glass batch" data-batch="${b.id}">
       <div class="batch-top">
         <div>
@@ -579,7 +582,7 @@ function renderReview() {
   const view = $('#view-review');
   const { q, r } = currentRecord();
   const key = r
-    ? `${ui.reviewMode}:${ui.parkedIdx}:${r.id}:${r.rev}:${r.status}:${ui.reviewBatch}`
+    ? `${ui.reviewMode}:${ui.parkedIdx}:${r.id}:${r.rev}:${r.status}:${ui.reviewBatch}:${r.photo?.requested || 0}:${r.photo?.processedAt || ''}:${!!r.photo?.searching}`
     : `none:${ui.reviewMode}:${ui.reviewBatch}:${eng.reviewQueue().length}:${eng.parkedList().length}:${S.records.filter((x) => x.status === 'matching').length}`;
   if (key === ui.reviewKey) {
     const left = $('#reviewLeft', view);
@@ -629,6 +632,7 @@ function renderReview() {
         <div class="eyebrow">${esc(batchTitle(b))}</div>
         <div class="muted small">Scanned ${esc(fmtDateTime(b?.createdAt || r.scannedAt))}</div>
         <div class="muted small">${r.barcode ? `Barcode ${esc(r.barcode)}` : 'No barcode'}</div>
+        <button class="btn glass small photo-btn" id="photoBtn">${ICON.camera}<span>${r.photo?.requested ? 'Retake photos' : 'Label photos'}</span></button>
       </div>
       ${parked
         ? `<div class="left parked-nav">
@@ -704,6 +708,8 @@ function renderReview() {
     };
   }
   $('#addBtn').onclick = () => onAdd(r);
+  $('#photoBtn').onclick = () => takePhotos(r);
+  view.querySelector('[data-import]')?.addEventListener('click', importResults);
 
   const form = $('#noneForm', view);
   form.onsubmit = async (e) => {
@@ -819,7 +825,8 @@ function noneCard(r) {
   return `<article class="press-card none-card" data-idx="none">
       <div class="press-title">${heading}</div>
       <p class="none-text">Search Discogs by artist, title or catalog number. Add runout text from the dead wax to find the exact pressing. Runout alone checks the pressings above, or searches Discogs if there are none.</p>
-      ${h.lastResult ? `<p class="none-text"><b>Last search:</b> ${esc(searchResultText(r, h.lastResult))}</p>` : ''}
+      ${photoBlock(r)}
+      ${h.lastResult && !r.photo?.searching ? `<p class="none-text"><b>Last search:</b> ${esc(searchResultText(r, h.lastResult))}</p>` : ''}
       <form id="noneForm" class="none-form" autocomplete="off">
         <input name="query" placeholder="Artist, title or catalog number" value="${esc(h.query || '')}" enterkeyhint="search">
         <input name="runout" placeholder="Runout or matrix text" value="${esc(h.runout || '')}" enterkeyhint="search">
@@ -827,6 +834,106 @@ function noneCard(r) {
         <div class="none-status muted small" id="noneStatus"></div>
       </form>
     </article>`;
+}
+
+// What the Mac read from your label photos, or where the photos are at.
+function photoBlock(r) {
+  const p = r.photo;
+  if (!p?.requested) return '';
+  if (!p.processedAt) {
+    return `<div class="photo-block"><p class="none-text"><b>Photos sent.</b> When the Mac has read them, import the results.</p>
+      <button class="btn glass small" type="button" data-import>Import photo results</button></div>`;
+  }
+  if (p.error) {
+    return `<div class="photo-block"><p class="none-text warn-text"><b>The Mac could not read these photos.</b> ${esc(clean(p.error))}</p></div>`;
+  }
+  const x = p.result || {};
+  const row = (k, v) => (v ? `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>` : '');
+  return `<div class="photo-block">
+      ${p.thumb ? `<img class="photo-thumb" src="${esc(p.thumb)}" alt="">` : ''}
+      <dl class="photo-read">
+        ${row('Artist', x.artist)}${row('Title', x.title)}${row('Label', x.label)}${row('Catalog', x.catno)}
+        ${row('Country', x.country)}${row('Year', x.year)}${row('Barcode', x.barcode)}
+        ${x.runout?.length ? `<div><dt>Runout</dt><dd class="mono">${x.runout.map(esc).join('<br>')}</dd></div>` : ''}
+        ${row('Notes', x.notes)}
+      </dl>
+      ${p.searching ? `<p class="none-text">Searching Discogs with what the photos say…</p>` : ''}
+    </div>`;
+}
+
+function shortcutUrl(r) {
+  return `shortcuts://run-shortcut?name=${encodeURIComponent(SHORTCUT_NAME)}&input=text&text=${encodeURIComponent(r.id)}`;
+}
+
+async function takePhotos(r) {
+  if (!S.settings.photoSetupSeen) {
+    const k = await choiceSheet('Label photos',
+      `Crate hands off to the <b>${SHORTCUT_NAME}</b> shortcut, which takes up to 3 photos (back cover, label, runout) and saves them to iCloud Drive for your Mac to read. Is the shortcut set up on this phone?`,
+      [{ key: 'go', label: 'Yes, take photos', primary: true }, { key: 'how', label: 'Show me how' }]);
+    if (k === 'how') return openPhotoHelp();
+    if (k !== 'go') return;
+    S.settings.photoSetupSeen = true;
+    eng.saveSettings();
+  }
+  eng.requestPhotos(r);
+  location.href = shortcutUrl(r);
+}
+
+const PHOTO_STEPS = `
+  <p class="sheet-text"><b>Once, in the Files app</b></p>
+  <ol class="steps">
+    <li>Open <b>iCloud Drive</b> and make a folder named <b>Crate</b>.</li>
+    <li>Inside Crate, make two folders: <b>inbox</b> and <b>results</b>.</li>
+  </ol>
+  <p class="sheet-text"><b>Once, in the Shortcuts app</b></p>
+  <ol class="steps">
+    <li>Tap <b>+</b> to make a new shortcut. Name it exactly <b>${SHORTCUT_NAME}</b>.</li>
+    <li>Add <b>Repeat</b> and set it to <b>3 times</b>.</li>
+    <li>Inside the repeat, add <b>Take Photo</b>. Keep Show Camera Preview on.</li>
+    <li>Below it, still inside, add <b>Set Name</b>. Set it to name the Photo as <b>Shortcut Input</b>, then type an underscore, then <b>Repeat Index</b>. Pick those two from the variables bar above the keyboard.</li>
+    <li>Below that, add <b>Save File</b>. Turn off Ask Where to Save, pick iCloud Drive, Crate, <b>inbox</b>, and turn on Overwrite If File Exists.</li>
+    <li>Tap the <b>i</b> at the bottom, turn on <b>Show in Share Sheet</b>, then make the top line read Receive <b>Text</b>. That lets Crate pass along which record the photos are for.</li>
+  </ol>
+  <p class="sheet-text"><b>Taking photos</b></p>
+  <ol class="steps">
+    <li>On a record in Review, tap <b>Label photos</b>. Shoot the back cover, the label, then the runout. Want fewer? Tap Cancel after the ones you need; the photos already taken are kept.</li>
+    <li>Come back to Crate. The Mac reads the photos in a minute or two.</li>
+    <li>Tap <b>Import photo results</b> in Inbox or on the record, open iCloud Drive, Crate, results, and select the files. Selecting all of them is fine; Crate skips ones it already has.</li>
+  </ol>`;
+
+function openPhotoHelp() {
+  openSheet('Set up label photos', PHOTO_STEPS);
+}
+
+function importResults() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = '.json,application/json';
+  input.multiple = true;
+  input.hidden = true;
+  document.body.append(input);
+  input.onchange = async () => {
+    const files = [...input.files];
+    input.remove();
+    if (!files.length) return;
+    const list = [];
+    let bad = 0;
+    for (const f of files) {
+      try {
+        const j = JSON.parse(await f.text());
+        if (j && typeof j === 'object' && j.id) list.push(j); else bad++;
+      } catch { bad++; }
+    }
+    const res = eng.importPhotoResults(list);
+    const parts = [];
+    if (res.imported) parts.push(`${res.imported} read`);
+    if (res.failed) parts.push(`${res.failed} could not be read`);
+    if (res.same) parts.push(`${res.same} already imported`);
+    if (res.unknown) parts.push(`${res.unknown} for records no longer in Crate`);
+    if (bad) parts.push(`${bad} not Crate files`);
+    toast(res.imported ? 'Photo results imported' : 'Nothing new to import', { sub: parts.join(' · ') });
+  };
+  input.click();
 }
 
 function updateTiles() {
@@ -1191,6 +1298,14 @@ function openSettings() {
         </label>
       </section>
       <section class="card glass">
+        <h3>Label photos</h3>
+        <p class="muted small">For records without a barcode match: photos go through the ${SHORTCUT_NAME} shortcut to iCloud Drive, your Mac reads them, and Crate imports what it found.${eng.photosWaiting().length ? ` ${eng.photosWaiting().length} waiting for results.` : ''}</p>
+        <div class="row wrap">
+          <button class="btn glass" id="photoImportBtn">Import results</button>
+          <button class="btn glass" id="photoHelpBtn">How to set up</button>
+        </div>
+      </section>
+      <section class="card glass">
         <h3>Collection index</h3>
         <p class="muted small">Crate keeps a list of releases you already own so it can flag DOUBLE instantly. ${S.ownedSyncedAt ? `${fmtNum(eng.ownedCount())} copies known, synced ${esc(fmtDateTime(S.ownedSyncedAt))}.` : 'Not synced yet.'}</p>
         <button class="btn glass" id="syncBtn" ${S.syncing || !connected ? 'disabled' : ''}>${S.syncing ? 'Syncing…' : 'Sync now'}</button>
@@ -1236,6 +1351,8 @@ function openSettings() {
   });
   body.addEventListener('click', async (e) => {
     if (e.target.closest('#syncBtn')) eng.syncOwned();
+    if (e.target.closest('#photoImportBtn')) importResults();
+    if (e.target.closest('#photoHelpBtn')) openPhotoHelp();
     if (e.target.closest('#forgetBtn')) {
       if (await confirmSheet('Forget token', 'Crate will stop talking to Discogs on this device until you paste a token again.', 'Forget it', 'Keep it')) {
         api.clearToken();

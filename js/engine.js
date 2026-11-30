@@ -86,6 +86,8 @@ export async function init() {
       r.status = r.parkedAt ? 'parked' : 'review';
       saveRecord(r);
     }
+    // Photo results that were still being matched when the app closed.
+    if (r.photo?.searching) photoQueue.push(r);
   }
   if (owned) {
     S.owned = owned.map || {};
@@ -94,6 +96,7 @@ export async function init() {
   emit();
   if (api.hasToken()) connect().catch(() => {});
   pump();
+  pumpPhotos();
 }
 
 export async function connect() {
@@ -316,7 +319,7 @@ function rank(r) {
 }
 
 function applyReasons(r) {
-  const bc = normBarcode(r.barcode);
+  const bc = normBarcode(r.barcode || r.photoBarcode);
   const cat = normCode(r.hint?.catno);
   for (const c of r.candidates) {
     const reasons = new Set(c.reasons.filter((x) => x === 'runout'));
@@ -470,8 +473,9 @@ export const runoutsOf = (rel) => rel.identifiers.filter((i) => /matrix|runout/i
 
 const RUNOUT_CHECK_MAX = 60;
 
-async function checkRunouts(r, onProgress = () => {}) {
-  const text = normCode(r.hint?.runout);
+// texts: runout strings to look for (one per side when read from photos).
+async function checkRunouts(r, onProgress = () => {}, texts = [r.hint?.runout]) {
+  const wanted = texts.map(normCode).filter((t) => t.length >= 3);
   const list = r.candidates.slice(0, RUNOUT_CHECK_MAX);
   let checked = 0;
   let matched = 0;
@@ -481,7 +485,7 @@ async function checkRunouts(r, onProgress = () => {}) {
       const rel = await releaseDetails(c.id);
       const hit = runoutsOf(rel).find((i) => {
         const v = normCode(i.value);
-        return v.length >= 3 && (v.includes(text) || text.includes(v));
+        return v.length >= 3 && wanted.some((t) => v.includes(t) || t.includes(v));
       });
       c.reasons = c.reasons.filter((x) => x !== 'runout');
       c.runoutHit = hit ? hit.value : '';
@@ -490,6 +494,99 @@ async function checkRunouts(r, onProgress = () => {}) {
     } catch {}
   }
   return { checked, matched };
+}
+
+// ---------- label photos (phase 2) ----------
+// The phone takes photos with the Crate Photos shortcut, the Mac reads them and
+// writes results/<record id>.json to iCloud Drive, and the app imports those files.
+
+export function requestPhotos(r) {
+  r.photo = { ...(r.photo || {}), requested: Date.now() };
+  saveRecord(r);
+  emit();
+}
+
+export const photosWaiting = () => S.records.filter((r) => r.photo?.requested && !r.photo.processedAt && r.status !== 'added');
+
+const str = (v) => (v == null ? '' : String(v)).trim();
+
+// Returns { imported, unknown, same } counts. Matching runs in the background.
+export function importPhotoResults(list) {
+  const out = { imported: 0, unknown: 0, same: 0, failed: 0 };
+  for (const j of list) {
+    const r = S.records.find((x) => x.id === str(j?.id));
+    if (!r) { out.unknown++; continue; }
+    const at = str(j.processedAt) || 'x';
+    if (r.photo?.processedAt === at) { out.same++; continue; }
+    const result = {
+      artist: str(j.artist), title: str(j.title), label: str(j.label), catno: str(j.catno),
+      country: str(j.country), year: str(j.year), barcode: str(j.barcode).replace(/\D/g, ''),
+      runout: (Array.isArray(j.runout) ? j.runout : [j.runout]).map(str).filter(Boolean),
+      notes: str(j.notes),
+    };
+    r.photo = {
+      ...(r.photo || {}), requested: r.photo?.requested || Date.now(), processedAt: at,
+      thumb: /^data:image\/(jpeg|png);base64,/.test(str(j.thumb)) ? str(j.thumb) : '',
+      error: str(j.error), result: j.error ? null : result, searching: !j.error && r.status !== 'added',
+    };
+    if (j.error) out.failed++; else out.imported++;
+    saveRecord(r);
+    if (r.photo.searching) photoQueue.push(r);
+  }
+  emit();
+  pumpPhotos();
+  return out;
+}
+
+const photoQueue = [];
+let photoPumping = false;
+async function pumpPhotos() {
+  if (photoPumping || !api.hasToken()) return;
+  photoPumping = true;
+  try {
+    while (photoQueue.length) {
+      const r = photoQueue.shift();
+      if (!S.records.includes(r) || r.status === 'added') continue;
+      try {
+        await photoSearch(r);
+      } catch (e) {
+        r.photo.searchError = e.message;
+        if (e.status === 401) reportError(e.message);
+      }
+      r.photo.searching = false;
+      saveRecord(r);
+      emit();
+    }
+  } finally {
+    photoPumping = false;
+  }
+}
+
+export const photoSearching = (r) => !!r.photo?.searching;
+
+async function photoSearch(r) {
+  const p = r.photo.result;
+  const seen = new Set();
+  const merged = [];
+  const take = (res) => { for (const x of res?.results || []) if (!seen.has(x.id) && seen.add(x.id)) merged.push(x); };
+  // Keep the pressings already found from the barcode.
+  const keep = (r.candidates || []).filter((c) => !seen.has(c.id) && seen.add(c.id));
+  const bc = !r.barcode && p.barcode.length >= 8 ? p.barcode : '';
+  if (bc) take(await api.searchBarcode(bc, 'high'));
+  if (p.catno) take(await api.searchCatno(p.catno));
+  const words = [p.artist, p.title].filter(Boolean).join(' ');
+  if (words) take(await api.search(words));
+  if (!merged.length && !keep.length && p.label && p.catno) take(await api.search(`${p.label} ${p.catno}`));
+  if (!merged.length && !keep.length && p.runout[0]) take(await api.search(p.runout[0]));
+  r.candidates = [...keep, ...merged.map(toCandidate)];
+  r.hint = { ...(r.hint || {}), query: words || r.hint?.query || '', catno: p.catno || r.hint?.catno || '', runout: p.runout.join('  ') };
+  if (bc && !r.barcode) r.photoBarcode = bc;
+  applyReasons(r);
+  const out = { searched: true, checked: 0, matched: 0 };
+  if (p.runout.length) Object.assign(out, await checkRunouts(r, () => {}, p.runout));
+  rank(r);
+  r.hint.lastResult = out;
+  if (r.candidates.length && r.status === 'nomatch') r.status = 'review';
 }
 
 // ---------- adding ----------
